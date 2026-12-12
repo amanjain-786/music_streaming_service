@@ -1,0 +1,234 @@
+/* Shared styles for the login, account and admin pages. */
+:root {
+  color-scheme: dark;
+  --bg: #090d16;
+  --surface: #121a2b;
+  --surface-2: #1a2438;
+  --line: rgba(148, 163, 184, 0.2);
+  --text: #f8fafc;
+  --muted: #94a3b8;
+  --accent: #7dd3fc;
+  --danger: #fca5a5;
+  --warn: #fbbf24;
+  --ok: #86efac;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  min-height: 100vh;
+  margin: 0;
+  padding: 24px;
+  background:
+    radial-gradient(800px 400px at 10% 0%, rgba(14, 165, 233, 0.16), transparent 60%),
+    var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", sans-serif;
+}
+body.centered {
+  display: grid;
+  place-items: center;
+}
+h1 {
+  margin: 0 0 4px;
+  font-size: 1.4rem;
+}
+h2 {
+  margin: 0 0 12px;
+  font-size: 0.78rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+a {
+  color: var(--accent);
+}
+.card {
+  width: min(360px, 100%);
+  display: grid;
+  gap: 14px;
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+input,
+select {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  outline: none;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+input:focus,
+select:focus {
+  border-color: var(--accent);
+}
+button {
+  padding: 11px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #082f49;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button.secondary {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+button.danger {
+  border: 1px solid rgba(252, 165, 165, 0.4);
+  background: transparent;
+  color: var(--danger);
+  font-weight: 600;
+}
+button.small {
+  padding: 6px 10px;
+  font-size: 0.82rem;
+}
+.message {
+  margin: 0;
+  font-size: 0.88rem;
+}
+.message.error {
+  color: var(--danger);
+}
+.message.success {
+  color: var(--ok);
+}
+
+/* Login: hide the form while checking for a saved session, so it doesn't
+   flash before we redirect. Without JavaScript the class is never added. */
+.checking .card {
+  visibility: hidden;
+}
+
+/* Account and admin pages */
+.page {
+  width: min(880px, 100%);
+  margin: 0 auto;
+}
+.page-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+.page-head p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+.panels {
+  display: grid;
+  gap: 18px;
+}
+.panel {
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.panel form {
+  display: grid;
+  gap: 12px;
+  max-width: 380px;
+}
+.panel p.hint {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.inline-form {
+  display: flex !important;
+  flex-wrap: wrap;
+  align-items: end;
+  max-width: none !important;
+}
+.inline-form label {
+  flex: 1 1 160px;
+}
+
+/* Admin user table */
+.users {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+.users th,
+.users td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+}
+.users th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.users td.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.pill {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+.pill.active {
+  background: rgba(134, 239, 172, 0.12);
+  color: var(--ok);
+}
+.pill.paused {
+  background: rgba(251, 191, 36, 0.12);
+  color: var(--warn);
+}
+.pill.admin {
+  background: rgba(125, 211, 252, 0.15);
+  color: var(--accent);
+}
+.you {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+@media (max-width: 640px) {
+  .users thead {
+    display: none;
+  }
+  .users tr {
+    display: grid;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .users td {
+    border: 0;
+    padding: 3px 0;
+  }
+  .users td.actions {
+    justify-content: flex-start;
+  }
+}

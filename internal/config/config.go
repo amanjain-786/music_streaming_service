@@ -13,6 +13,11 @@ type Config struct {
 	DatabasePath  string   `json:"database_path"`
 	Credentials   string   `json:"credentials_file"`
 	ListenAddress string   `json:"listen_address"`
+
+	// Transcoding (the "transcode" command) and encrypted HLS streaming.
+	HLSDir      string `json:"hls_dir"`      // where encrypted chunks are written
+	FFmpegPath  string `json:"ffmpeg_path"`  // "ffmpeg" finds it on PATH
+	FFprobePath string `json:"ffprobe_path"` // "ffprobe" finds it on PATH
 }
 
 func Load(path string) (Config, error) {
@@ -64,6 +69,24 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("resolve credentials_file: %w", err)
 	}
 
+	if cfg.HLSDir == "" {
+		cfg.HLSDir = "hls"
+	}
+	cfg.HLSDir, err = resolvePath(baseDir, cfg.HLSDir)
+	if err != nil {
+		return Config{}, fmt.Errorf("resolve hls_dir: %w", err)
+	}
+	// Bare program names are left alone so the OS looks them up on PATH;
+	// anything that looks like a path is resolved like the other paths.
+	cfg.FFmpegPath, err = programPath(baseDir, cfg.FFmpegPath, "ffmpeg")
+	if err != nil {
+		return Config{}, fmt.Errorf("resolve ffmpeg_path: %w", err)
+	}
+	cfg.FFprobePath, err = programPath(baseDir, cfg.FFprobePath, "ffprobe")
+	if err != nil {
+		return Config{}, fmt.Errorf("resolve ffprobe_path: %w", err)
+	}
+
 	if cfg.ListenAddress == "" {
 		cfg.ListenAddress = ":8080"
 	}
@@ -75,4 +98,15 @@ func resolvePath(baseDir, path string) (string, error) {
 		path = filepath.Join(baseDir, path)
 	}
 	return filepath.Abs(filepath.Clean(path))
+}
+
+func programPath(baseDir, path, fallback string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return fallback, nil
+	}
+	if !strings.ContainsAny(path, `/\`) {
+		return path, nil
+	}
+	return resolvePath(baseDir, path)
 }

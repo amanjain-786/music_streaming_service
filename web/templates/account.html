@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Account | Baithak</title>
+    <link rel="stylesheet" href="{{asset "forms.css"}}" />
+  </head>
+  <body>
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h1>Your account</h1>
+          <p>
+            Signed in as <strong>{{.Me.Username}}</strong>
+            {{if eq .Me.Role "admin"}}<span class="pill admin">admin</span>{{end}}
+            {{if eq .Me.Status "paused"}}<span class="pill paused">paused</span>{{end}}
+          </p>
+        </div>
+        <a href="/">← Back to music</a>
+      </div>
+
+      <div class="panels">
+        {{if eq .Me.Status "paused"}}
+        <section class="panel">
+          <h2>Account paused</h2>
+          <p class="hint">
+            An admin has paused your account. You can still sign in, browse and
+            change your password, but you can't play music until they resume it.
+          </p>
+        </section>
+        {{end}}
+
+        <section class="panel">
+          <h2>Change password</h2>
+          <p class="hint">
+            At least 8 characters. Changing it signs you out on every other
+            device; this one stays signed in.
+          </p>
+          <form id="passwordForm">
+            <label>
+              Current password
+              <input id="currentPassword" type="password" autocomplete="current-password" required />
+            </label>
+            <label>
+              New password
+              <input id="newPassword" type="password" autocomplete="new-password" minlength="8" required />
+            </label>
+            <label>
+              Repeat new password
+              <input id="repeatPassword" type="password" autocomplete="new-password" minlength="8" required />
+            </label>
+            <p class="message" id="passwordMessage" hidden></p>
+            <button type="submit">Change password</button>
+          </form>
+        </section>
+
+        <section class="panel">
+          <h2>Signed-in devices</h2>
+          <p class="hint">
+            Lost a phone or used a shared computer? Sign out everywhere,
+            including here.
+          </p>
+          <button class="danger" id="logoutEverywhere" type="button">Sign out on all devices</button>
+        </section>
+      </div>
+    </main>
+    <script src="{{asset "pages.js"}}"></script>
+    <script src="{{asset "account.js"}}"></script>
+  </body>
+</html>

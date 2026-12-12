@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Baithak</title>
+    <link rel="stylesheet" href="{{asset "app.css"}}" />
+  </head>
+
+  <body data-account-status="{{.Me.Status}}">
+    <!-- ===================== TOP BAR ===================== -->
+    <header class="topbar">
+      <div>
+        <h1>Welcome to Baithak</h1>
+        <p class="lead">Newest files first. The top row fills in as you play.</p>
+      </div>
+      <button
+        id="menuToggle"
+        class="icon-btn square"
+        type="button"
+        aria-label="Open menu"
+        aria-expanded="false"
+        aria-controls="menuDrawer"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="20"
+          height="20"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <path d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      </button>
+    </header>
+
+    <!-- ===================== MAIN LAYOUT ===================== -->
+    <div class="layout">
+      <main class="wrap">
+        {{if not .Me.IsActive}}
+        <div class="paused-banner" id="pausedBanner" role="alert">
+          <strong>Your account is paused by the admin.</strong>
+          You can still browse your library and playlists, but you can't play
+          music until an admin resumes your account.
+        </div>
+        {{end}}
+        {{if .Resume}}
+        <div
+          id="savedPlaybackState"
+          data-song-id="{{.Resume.SongID}}"
+          data-title="{{.Resume.Title}}"
+          data-position="{{printf "%.3f" .Resume.Position}}"
+          hidden
+        ></div>
+        {{end}}
+
+        <section>
+          <div class="section-head"><h2>Recently played</h2></div>
+          <div class="strip" id="recentPlayed">
+            {{if .Recent}} {{range .Recent}}
+            <article
+              class="tile"
+              data-song-id="{{.ID}}"
+              data-kind="{{.Kind}}"
+              data-stream="{{.Stream}}"
+              data-title="{{.Title}}"
+              data-played-at="{{.PlayedAt}}"
+              title="{{.Title}}"
+            >
+              <div class="tile-copy">
+                <div class="tile-title">
+                  <span class="tile-title-text">{{.Title}}</span>
+                </div>
+                <div class="meta played-ago"></div>
+              </div>
+            </article>
+            {{end}} {{else}}
+            <p class="empty">Songs you play will show up here.</p>
+            {{end}}
+          </div>
+        </section>
+
+        <section>
+          <div class="section-head">
+            <h2>All songs</h2>
+            <div class="library-tools">
+              <input
+                id="search"
+                class="search"
+                type="search"
+                placeholder="Search songs"
+                autocomplete="off"
+              />
+              <select
+                id="sortSongs"
+                class="search sort-songs"
+                aria-label="Sort songs"
+              >
+                <option value="added">Newest first</option>
+                <option value="name">Name A–Z</option>
+                <option value="name-desc">Name Z–A</option>
+              </select>
+              <select
+                id="mediaFilter"
+                class="search media-filter"
+                aria-label="Filter by media type"
+              >
+                <option value="all">All media</option>
+                <option value="audio">Audio</option>
+                <option value="video">Video</option>
+              </select>
+              <div class="view-toggle" role="group" aria-label="Library view">
+                <button id="listView" type="button" aria-pressed="true">
+                  List
+                </button>
+                <button id="gridView" type="button" aria-pressed="false">
+                  Grid
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="library" id="allSongs">
+            {{if .Songs}} {{range .Songs}}
+            <button
+              class="track"
+              type="button"
+              data-song-id="{{.ID}}"
+              data-kind="{{.Kind}}"
+              data-stream="{{.Stream}}"
+              data-title="{{.Title}}"
+              data-played-at="{{.PlayedAt}}"
+              title="{{.Title}}"
+            >
+              <span class="play-btn" aria-hidden="true">▶</span>
+              <span class="track-copy">
+                <span class="track-title">{{.Title}}</span>
+                <span class="meta">
+                  {{.AddedLabel}} ·
+                  <span class="play-count">{{.PlayCount}}</span> plays
+                </span>
+              </span>
+              <span class="track-actions">
+                <span
+                  class="playlist-btn"
+                  role="button"
+                  tabindex="0"
+                  title="Add to playlist"
+                  aria-label="Add {{.Title}} to playlist"
+                  >♪+</span
+                >
+                <span
+                  class="queue-btn"
+                  role="button"
+                  tabindex="0"
+                  title="Add to queue"
+                  aria-label="Add {{.Title}} to queue"
+                  >+</span
+                >
+              </span>
+            </button>
+            {{end}} {{else}}
+            <p class="empty">No audio files found in the music folder.</p>
+            {{end}}
+          </div>
+        </section>
+      </main>
+
+      <!-- Queue: right column on desktop, left drawer on small screens -->
+      <aside class="queue-panel" id="queuePanel" aria-label="Queue">
+        <div class="queue-head">
+          <h2>Queue</h2>
+          <div class="queue-actions">
+            <button
+              id="saveQueue"
+              class="icon-btn"
+              type="button"
+              title="Save the playing song and the queue as a new playlist"
+            >
+              Save
+            </button>
+            <button id="clearQueue" class="icon-btn" type="button">Clear</button>
+            <button
+              id="closeQueue"
+              class="icon-btn queue-close"
+              type="button"
+              aria-label="Close queue"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        <!-- "Save as playlist": shown by the Save button -->
+        <form class="queue-save" id="saveQueueForm" hidden>
+          <input
+            id="saveQueueName"
+            class="search"
+            type="text"
+            maxlength="100"
+            placeholder="Playlist name"
+            autocomplete="off"
+            aria-label="Name for the new playlist"
+            required
+          />
+          <button class="icon-btn" type="submit">Save</button>
+          <button class="icon-btn" type="button" id="cancelSaveQueue" aria-label="Cancel">
+            ✕
+          </button>
+        </form>
+
+        <div class="queue-label">Now playing</div>
+        <div
+          id="queueNowTitle"
+          class="queue-now-title"
+          title="Show in list"
+        >
+          Nothing playing
+        </div>
+
+        <div class="queue-label">Up next</div>
+        <ol id="queueList" class="queue-list"></ol>
+      </aside>
+    </div>
+
+    <!-- ===================== FLOATING QUEUE BUTTON (small screens) ===================== -->
+    <button
+      id="queueFab"
+      class="queue-fab"
+      type="button"
+      aria-label="Open queue"
+      aria-expanded="false"
+      aria-controls="queuePanel"
+    >
+      <svg
+        viewBox="0 0 24 24"
+        width="18"
+        height="18"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        aria-hidden="true"
+      >
+        <path d="M4 6h12M4 12h12M4 18h8M19 14v6M16 17h6" />
+      </svg>
+      <span class="badge" id="queueCount">0</span>
+    </button>
+
+    <!-- ===================== BACKDROP + MENU DRAWER ===================== -->
+    <div class="backdrop" id="backdrop"></div>
+
+    <nav
+      class="menu-drawer"
+      id="menuDrawer"
+      aria-label="Main menu"
+    >
+      <div class="menu-top">
+        <span class="app-name">Baithak</span>
+        <button
+          id="closeMenu"
+          class="icon-btn square"
+          type="button"
+          aria-label="Close menu"
+        >
+          ✕
+        </button>
+      </div>
+      <div class="menu-body">
+        <div class="pl-header"><h2>Playlists</h2></div>
+        <form class="pl-form" id="newPlaylistForm">
+          <input
+            id="newPlaylistName"
+            class="search"
+            type="text"
+            maxlength="100"
+            placeholder="New playlist name"
+            autocomplete="off"
+            aria-label="New playlist name"
+          />
+          <button class="icon-btn" type="submit">Create</button>
+        </form>
+        <ul class="pl-list" id="playlistList"></ul>
+      </div>
+      <!-- Data saver: a per-device setting, kept in localStorage -->
+      <div class="data-saver">
+        <label class="switch-row">
+          <input type="checkbox" id="dataSaver" />
+          <span class="switch" aria-hidden="true"></span>
+          <span class="switch-text">
+            <strong>Data saver</strong>
+            <small>Songs at 64 kbps, about 0.5 MB a minute. Videos aren't reduced.</small>
+          </span>
+        </label>
+        <div class="data-used" id="dataUsed">Streamed this session: 0 MB</div>
+        <label class="switch-row visualizer-setting">
+          <input type="checkbox" id="visualizerToggle" />
+          <span class="switch" aria-hidden="true"></span>
+          <span class="switch-text">
+            <strong>Visualizer</strong>
+            <small>Faint waves behind the player that move with the song.</small>
+          </span>
+        </label>
+      </div>
+      <form class="menu-bottom" method="post" action="/logout">
+        <div class="menu-user">
+          Signed in as <strong>{{.Me.Username}}</strong>
+          {{if eq .Me.Role "admin"}}<span class="role-badge">admin</span>{{end}}
+        </div>
+        <div class="menu-links">
+          <a class="menu-link" href="/account">Account</a>
+          <button class="menu-link link-btn" type="button" id="openShortcuts">Shortcuts</button>
+          {{if .Me.IsAdmin}}<a class="menu-link" href="/admin">Manage users</a>{{end}}
+        </div>
+        <button class="logout-btn" type="submit">Log out</button>
+      </form>
+    </nav>
+
+    <!-- ===================== KEYBOARD SHORTCUTS (press ?) ===================== -->
+    <dialog class="picker shortcuts" id="shortcutsDialog" aria-label="Keyboard shortcuts">
+      <div class="picker-head">
+        <h2>Keyboard shortcuts</h2>
+        <button id="closeShortcuts" class="icon-btn square" type="button" aria-label="Close">
+          ✕
+        </button>
+      </div>
+      <dl class="shortcut-list">
+        <dt><kbd>Space</kbd> / <kbd>K</kbd></dt><dd>Play / pause</dd>
+        <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Back / forward 5 seconds</dd>
+        <dt><kbd>Shift</kbd> + <kbd>←</kbd> <kbd>→</kbd></dt><dd>Back / forward 30 seconds</dd>
+        <dt><kbd>N</kbd> / <kbd>P</kbd></dt><dd>Next / previous song</dd>
+        <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Volume up / down</dd>
+        <dt><kbd>M</kbd></dt><dd>Mute / unmute</dd>
+        <dt><kbd>S</kbd></dt><dd>Shuffle on / off</dd>
+        <dt><kbd>R</kbd></dt><dd>Repeat: off → all → one</dd>
+        <dt><kbd>/</kbd></dt><dd>Search songs</dd>
+        <dt><kbd>Q</kbd></dt><dd>Open / close the queue</dd>
+        <dt><kbd>?</kbd></dt><dd>This list</dd>
+      </dl>
+    </dialog>
+
+    <!-- ===================== TOASTS (short messages) ===================== -->
+    <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+    <!-- ===================== ADD-TO-PLAYLIST DIALOG ===================== -->
+    <dialog class="picker" id="playlistPicker" aria-label="Add to playlist">
+      <div class="picker-head">
+        <h2>Add to playlist</h2>
+        <button
+          id="closePicker"
+          class="icon-btn square"
+          type="button"
+          aria-label="Close"
+        >
+          ✕
+        </button>
+      </div>
+      <ul class="picker-list" id="pickerList"></ul>
+      <form class="pl-form" id="pickerNewForm">
+        <input
+          id="pickerNewName"
+          class="search"
+          type="text"
+          maxlength="100"
+          placeholder="New playlist name"
+          autocomplete="off"
+          aria-label="New playlist name"
+        />
+        <button class="icon-btn" type="submit">Create &amp; add</button>
+      </form>
+    </dialog>
+
+    <!-- ===================== BOTTOM PLAYER ===================== -->
+    <div class="player" id="player">
+      <div class="player-row">
+        <button
+          class="icon-btn"
+          id="previousTrack"
+          type="button"
+          aria-label="Previous track"
+          title="Previous track"
+        >
+          &lt;&lt;
+        </button>
+        <button
+          class="transport"
+          id="playPause"
+          type="button"
+          aria-label="Play or pause"
+        >
+          ▶
+        </button>
+        <button
+          class="icon-btn"
+          id="nextTrack"
+          type="button"
+          aria-label="Next track"
+          title="Next track"
+        >
+          &gt;&gt;
+        </button>
+        <button
+          class="icon-btn square mode-btn"
+          id="shuffle"
+          type="button"
+          aria-pressed="false"
+          aria-label="Shuffle"
+          title="Shuffle (S)"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
+          </svg>
+        </button>
+        <button
+          class="icon-btn square mode-btn"
+          id="repeat"
+          type="button"
+          data-mode="off"
+          aria-label="Repeat: off"
+          title="Repeat: off (R)"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3" />
+          </svg>
+          <span class="repeat-one" aria-hidden="true">1</span>
+        </button>
+        <div class="player-title" id="playerTitle">Nothing playing</div>
+        <span
+          class="quality"
+          id="quality"
+          title="Quality of what's playing now"
+          hidden
+        ></span>
+        <button
+          class="icon-btn square"
+          id="locateCurrent"
+          type="button"
+          aria-label="Scroll to current song in list"
+          title="Show in list"
+          disabled
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="7" />
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+            <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+          </svg>
+        </button>
+        <input
+          class="volume"
+          id="volume"
+          type="range"
+          min="0"
+          max="1"
+          step="0.01"
+          value="1"
+          aria-label="Volume"
+        />
+      </div>
+      <!-- Soft waves behind the controls that move with the music (songs only; drawn by app.js) -->
+      <canvas class="visualizer" id="visualizer" aria-hidden="true" hidden></canvas>
+      <div class="seek-row">
+        <span class="time" id="curTime">0:00</span>
+        <input
+          id="scrub"
+          type="range"
+          min="0"
+          max="0"
+          step="0.1"
+          value="0"
+          aria-label="Position"
+        />
+        <span class="time end" id="durTime">0:00</span>
+      </div>
+      <label class="video-size-control" for="videoSize">
+        <span>Video width</span>
+        <input
+          id="videoSize"
+          type="range"
+          min="320"
+          max="1200"
+          step="20"
+          value="760"
+        />
+        <output id="videoSizeValue" for="videoSize">760 px</output>
+      </label>
+      <audio id="audio" preload="none"></audio>
+      <video id="video" preload="none" playsinline></video>
+    </div>
+
+    <script src="{{asset "vendor/hls.light-1.7.5.min.js"}}"></script>
+    <script src="{{asset "app.js"}}"></script>
+  </body>
+</html>
