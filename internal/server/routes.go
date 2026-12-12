@@ -22,8 +22,23 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /login", s.handleLoginPage)
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("POST /logout", s.handleLogout)
+	mux.HandleFunc("GET /account", s.handleAccountPage)
+	mux.HandleFunc("GET /admin", s.handleAdminPage)
 	mux.HandleFunc("GET /favicon.svg", s.handleFavicon)
 	mux.Handle("GET /static/", s.staticHandler())
+
+	// sessions and accounts
+	mux.HandleFunc("POST /api/auth/refresh", s.handleRefresh)
+	mux.HandleFunc("GET /api/me", s.handleMe)
+	mux.HandleFunc("PUT /api/account/password", s.handleChangePassword)
+	mux.HandleFunc("POST /api/account/logout-all", s.handleLogoutEverywhere)
+
+	// admin
+	mux.HandleFunc("GET /api/admin/users", s.handleListUsers)
+	mux.HandleFunc("POST /api/admin/users", s.handleCreateUser)
+	mux.HandleFunc("PATCH /api/admin/users/{id}", s.handleUpdateUser)
+	mux.HandleFunc("PUT /api/admin/users/{id}/password", s.handleResetPassword)
+	mux.HandleFunc("DELETE /api/admin/users/{id}", s.handleDeleteUser)
 
 	// media and playback
 	mux.HandleFunc("GET /api/songs/{id}/stream", s.handleStream)
@@ -37,13 +52,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/playlists/{id}/songs", s.handleAddToPlaylist)
 	mux.HandleFunc("DELETE /api/playlists/{id}/songs/{songId}", s.handleRemoveFromPlaylist)
 
-	return auth.Middleware(s.sessions, isPublicPath, s.notFoundPage(mux))
+	return auth.Middleware(s.auth, isPublicPath, s.notFoundPage(mux))
 }
 
-// isPublicPath lists what can be fetched without logging in.
-// Static files (CSS, JS, icons) contain nothing private.
+// isPublicPath lists what can be fetched without an access token.
+// Static files (CSS, JS, icons) contain nothing private, and the refresh
+// endpoint authenticates with the refresh cookie instead.
 func isPublicPath(path string) bool {
-	return path == "/login" || path == "/favicon.svg" || strings.HasPrefix(path, "/static/")
+	return path == "/login" || path == "/favicon.svg" || path == "/api/auth/refresh" ||
+		strings.HasPrefix(path, "/static/")
 }
 
 func (s *Server) staticHandler() http.Handler {

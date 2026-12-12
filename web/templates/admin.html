@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Manage users | Baithak</title>
+    <link rel="stylesheet" href="/static/forms.css" />
+  </head>
+  <body data-my-id="{{.Me.ID}}">
+    <main class="page">
+      <div class="page-head">
+        <div>
+          <h1>Manage users</h1>
+          <p>Add people, pause or remove them, and reset forgotten passwords.</p>
+        </div>
+        <a href="/">← Back to music</a>
+      </div>
+
+      <div class="panels">
+        <section class="panel">
+          <h2>Add a user</h2>
+          <form class="inline-form" id="addUserForm">
+            <label>
+              Username
+              <input id="newUsername" type="text" autocomplete="off" pattern="[A-Za-z0-9_.\-]{3,32}"
+                title="3-32 letters, digits, '.', '-' or '_'" required />
+            </label>
+            <label>
+              Password
+              <input id="newUserPassword" type="password" autocomplete="new-password" minlength="8" required />
+            </label>
+            <label>
+              Role
+              <select id="newUserRole">
+                <option value="user">User</option>
+                <option value="admin">Admin</option>
+              </select>
+            </label>
+            <button type="submit">Add user</button>
+          </form>
+          <p class="message" id="addUserMessage" hidden></p>
+        </section>
+
+        <section class="panel">
+          <h2>Users</h2>
+          <p class="hint">
+            <strong>Pause</strong>: they can sign in and browse but can't play
+            music. <strong>Remove</strong>: deletes the account, its playlists
+            and history, and signs them out immediately.
+          </p>
+          <p class="message" id="usersMessage" hidden></p>
+          <table class="users">
+            <thead>
+              <tr><th>User</th><th>Role</th><th>Status</th><th>Added</th><th></th></tr>
+            </thead>
+            <tbody id="userRows"></tbody>
+          </table>
+        </section>
+      </div>
+    </main>
+    <script src="/static/pages.js"></script>
+    <script src="/static/admin.js"></script>
+  </body>
+</html>

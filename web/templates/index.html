@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="/static/app.css" />
   </head>
 
-  <body>
+  <body data-account-status="{{.Me.Status}}">
     <!-- ===================== TOP BAR ===================== -->
     <header class="topbar">
       <div>
@@ -41,6 +41,13 @@
     <!-- ===================== MAIN LAYOUT ===================== -->
     <div class="layout">
       <main class="wrap">
+        {{if not .Me.IsActive}}
+        <div class="paused-banner" id="pausedBanner" role="alert">
+          <strong>Your account is paused by the admin.</strong>
+          You can still browse your library and playlists, but you can't play
+          music until an admin resumes your account.
+        </div>
+        {{end}}
         {{if .Resume}}
         <div
           id="savedPlaybackState"
@@ -244,6 +251,14 @@
         <ul class="pl-list" id="playlistList"></ul>
       </div>
       <form class="menu-bottom" method="post" action="/logout">
+        <div class="menu-user">
+          Signed in as <strong>{{.Me.Username}}</strong>
+          {{if eq .Me.Role "admin"}}<span class="role-badge">admin</span>{{end}}
+        </div>
+        <div class="menu-links">
+          <a class="menu-link" href="/account">Account</a>
+          {{if .Me.IsAdmin}}<a class="menu-link" href="/admin">Manage users</a>{{end}}
+        </div>
         <button class="logout-btn" type="submit">Log out</button>
       </form>
     </nav>

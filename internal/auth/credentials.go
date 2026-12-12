@@ -2,36 +2,30 @@ package auth
 
 import (
 	"bufio"
-	"crypto/subtle"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
 )
 
-// ErrNoAccounts means the credentials file exists but lists no users.
-var ErrNoAccounts = errors.New("no accounts configured")
+// Credential is one "username password" line from the old users.txt.
+type Credential struct {
+	Username string
+	Password string
+}
 
-// CheckCredentials reports whether username/password match a line in the
-// credentials file. The file is read on every call so edits apply without a
-// restart. A non-nil error means the file itself is missing or malformed.
-func CheckCredentials(path, username, password string) (bool, error) {
-	if username == "" || password == "" {
-		return false, nil
-	}
-
+// ReadCredentialsFile parses the old plain-text users.txt, used only by the
+// one-time `import-users` command. Format: one "username password" per line,
+// separated by spaces or a tab; blank lines and # comments are skipped.
+func ReadCredentialsFile(path string) ([]Credential, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer file.Close()
 
+	var out []Credential
 	scanner := bufio.NewScanner(file)
-	lineNumber := 0
-	accountCount := 0
-	matched := false
-	for scanner.Scan() {
-		lineNumber++
+	for lineNumber := 1; scanner.Scan(); lineNumber++ {
 		// Only leading whitespace is trimmed: a password may end with a space.
 		line := strings.TrimLeft(strings.TrimSuffix(scanner.Text(), "\r"), " \t")
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
@@ -39,25 +33,13 @@ func CheckCredentials(path, username, password string) (bool, error) {
 		}
 		separator := strings.IndexAny(line, " \t")
 		if separator <= 0 {
-			return false, fmt.Errorf("invalid entry on line %d; expected username followed by a password", lineNumber)
+			return nil, fmt.Errorf("line %d: expected username followed by a password", lineNumber)
 		}
-		storedUsername := line[:separator]
-		storedPassword := strings.TrimLeft(line[separator:], " \t")
-		if storedPassword == "" {
-			return false, fmt.Errorf("invalid entry on line %d; expected username followed by a password", lineNumber)
+		password := strings.TrimLeft(line[separator:], " \t")
+		if password == "" {
+			return nil, fmt.Errorf("line %d: expected username followed by a password", lineNumber)
 		}
-		accountCount++
-		// ConstantTimeCompare takes the same time whether the first or the last
-		// byte differs, so response timing doesn't leak how close a guess was.
-		if storedUsername == username && subtle.ConstantTimeCompare([]byte(storedPassword), []byte(password)) == 1 {
-			matched = true
-		}
+		out = append(out, Credential{Username: line[:separator], Password: password})
 	}
-	if err := scanner.Err(); err != nil {
-		return false, err
-	}
-	if accountCount == 0 {
-		return false, ErrNoAccounts
-	}
-	return matched, nil
+	return out, scanner.Err()
 }

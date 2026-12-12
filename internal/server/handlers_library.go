@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"musicstream/internal/auth"
 	"musicstream/internal/catalog"
 )
 
@@ -38,13 +39,14 @@ type PlaybackState struct {
 }
 
 type indexPage struct {
+	Me         auth.Identity
 	Songs      []Song
 	MostPlayed []Song
 	Resume     *PlaybackState
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	username, ok := requireUser(w, r)
+	me, ok := requireUser(w, r)
 	if !ok {
 		return
 	}
@@ -53,16 +55,19 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, "Could not read the media catalog", err)
 		return
 	}
-	if err := s.attachPlays(r.Context(), songs, username); err != nil {
+	if err := s.attachPlays(r.Context(), songs, me.Username); err != nil {
 		s.serverError(w, "Could not read play counts", err)
 		return
 	}
-	resume, err := s.resumeState(r.Context(), username)
-	if err != nil {
-		s.serverError(w, "Could not read playback position", err)
-		return
+	var resume *PlaybackState
+	if me.IsActive() { // a paused user can't play, so don't offer a resume point
+		if resume, err = s.resumeState(r.Context(), me.Username); err != nil {
+			s.serverError(w, "Could not read playback position", err)
+			return
+		}
 	}
 	s.render(w, http.StatusOK, "index.html", indexPage{
+		Me:         me,
 		Songs:      songs,
 		MostPlayed: mostPlayed(songs, 10),
 		Resume:     resume,

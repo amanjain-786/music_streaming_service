@@ -8,41 +8,55 @@ import (
 	"time"
 )
 
-// CookieName is the name of the browser cookie that holds the session token.
-const CookieName = "music_session"
+const (
+	// AccessCookie holds the short-lived JWT; sent with every request.
+	AccessCookie = "access_token"
+	// RefreshCookie holds the long-lived refresh token. Its Path limits it to
+	// the refresh/logout endpoints, so it isn't sent with every request.
+	RefreshCookie = "refresh_token"
+	refreshPath   = "/api/auth"
+
+	// StatusHeader is on every authenticated response, carrying "active" or
+	// "paused". The page compares it with the status it was rendered with,
+	// and reloads when it changes, so a pause or resume shows up on the
+	// user's next request without polling.
+	StatusHeader = "X-Account-Status"
+)
 
 type contextKey struct{}
 
-// WithUser returns a copy of ctx that carries the logged-in username.
-func WithUser(ctx context.Context, username string) context.Context {
-	return context.WithValue(ctx, contextKey{}, username)
+// WithIdentity returns a copy of ctx carrying the logged-in user.
+func WithIdentity(ctx context.Context, id Identity) context.Context {
+	return context.WithValue(ctx, contextKey{}, id)
 }
 
-// User returns the logged-in username that Middleware stored in the request context.
-func User(ctx context.Context) (string, bool) {
-	username, ok := ctx.Value(contextKey{}).(string)
-	return username, ok && username != ""
+// FromContext returns the logged-in user that Middleware stored.
+func FromContext(ctx context.Context) (Identity, bool) {
+	id, ok := ctx.Value(contextKey{}).(Identity)
+	return id, ok && id.ID != 0
 }
 
-// Middleware lets a request through only if it has a valid session cookie,
-// and puts the username in the request context for the handlers.
-// Paths for which isPublic returns true (the login page, the favicon) skip the check.
-func Middleware(sessions *Sessions, isPublic func(path string) bool, next http.Handler) http.Handler {
+// Middleware lets a request through only with a valid access token, and puts
+// the user's identity in the request context. isPublic paths skip the check.
+//
+// A missing or expired access token is not the end: page visits go to
+// /login, whose script silently tries the refresh token first, and the app's
+// API calls retry once after refreshing (see app.js).
+func Middleware(svc *Service, isPublic func(path string) bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isPublic(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if cookie, err := r.Cookie(CookieName); err == nil {
-			if username, ok := sessions.Lookup(cookie.Value); ok {
-				next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), username)))
+		if cookie, err := r.Cookie(AccessCookie); err == nil {
+			if id, err := svc.Authenticate(r.Context(), cookie.Value); err == nil {
+				w.Header().Set(StatusHeader, id.Status)
+				next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), id)))
 				return
 			}
 		}
 
-		// Not logged in: send page visits to the login form and come back
-		// afterwards; API calls just get 401.
-		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !strings.HasPrefix(r.URL.Path, "/api/") {
 			target := "/login?next=" + url.QueryEscape(r.URL.RequestURI())
 			http.Redirect(w, r, target, http.StatusSeeOther)
 			return
@@ -51,34 +65,36 @@ func Middleware(sessions *Sessions, isPublic func(path string) bool, next http.H
 	})
 }
 
-// SetSessionCookie stores the session token in the browser.
-//   - HttpOnly: page JavaScript can't read it, so an XSS bug can't steal it.
-//   - SameSite=Strict: the browser doesn't send it on requests started by
-//     other sites, which blocks cross-site request forgery (CSRF).
+// SetAuthCookies stores the tokens in the browser.
+//   - HttpOnly: page JavaScript can't read them, so an XSS bug can't steal them.
+//   - SameSite=Strict: not sent on requests started by other sites (blocks CSRF).
 //   - Secure: only sent over HTTPS, when the server is behind HTTPS.
-func SetSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     CookieName,
-		Value:    token,
-		Path:     "/",
+func SetAuthCookies(w http.ResponseWriter, r *http.Request, t Tokens) {
+	http.SetCookie(w, authCookie(r, AccessCookie, "/", t.Access, t.AccessExpires))
+	if t.Refresh != "" {
+		http.SetCookie(w, authCookie(r, RefreshCookie, refreshPath, t.Refresh, t.RefreshExpires))
+	}
+}
+
+// ClearAuthCookies tells the browser to delete both tokens.
+func ClearAuthCookies(w http.ResponseWriter, r *http.Request) {
+	for name, path := range map[string]string{AccessCookie: "/", RefreshCookie: refreshPath} {
+		c := authCookie(r, name, path, "", time.Time{})
+		c.MaxAge = -1
+		http.SetCookie(w, c)
+	}
+}
+
+func authCookie(r *http.Request, name, path, value string, expires time.Time) *http.Cookie {
+	return &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     path,
 		Expires:  expires,
 		HttpOnly: true,
 		Secure:   r.TLS != nil,
 		SameSite: http.SameSiteStrictMode,
-	})
-}
-
-// ClearSessionCookie tells the browser to delete the session cookie.
-func ClearSessionCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     CookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   r.TLS != nil,
-		SameSite: http.SameSiteStrictMode,
-	})
+	}
 }
 
 // SafeNextPath returns candidate if it is a path on this site, otherwise "/".

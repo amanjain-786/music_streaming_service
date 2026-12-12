@@ -24,6 +24,9 @@ const maxPosition = 7 * 24 * 60 * 60
 // requests, which is what lets the browser seek without downloading the
 // whole file first.
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireActive(w, r); !ok {
+		return
+	}
 	songID, ok := pathID(w, r, "id")
 	if !ok {
 		return
@@ -78,7 +81,7 @@ func (s *Server) requireSong(w http.ResponseWriter, r *http.Request, songID int6
 
 // handleRecordPlay adds one play for the current user.
 func (s *Server) handleRecordPlay(w http.ResponseWriter, r *http.Request) {
-	username, ok := requireUser(w, r)
+	me, ok := requireActive(w, r)
 	if !ok {
 		return
 	}
@@ -88,7 +91,7 @@ func (s *Server) handleRecordPlay(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) || !s.requireSong(w, r, body.SongID) {
 		return
 	}
-	if err := s.store.RecordPlay(r.Context(), username, body.SongID); err != nil {
+	if err := s.store.RecordPlay(r.Context(), me.Username, body.SongID); err != nil {
 		s.serverError(w, "Could not record play", err)
 		return
 	}
@@ -99,7 +102,7 @@ func (s *Server) handleRecordPlay(w http.ResponseWriter, r *http.Request) {
 // because it replaces the user's one resume point: sending the same request
 // twice leaves the same result (it's idempotent), unlike POST /api/plays.
 func (s *Server) handleSavePlayback(w http.ResponseWriter, r *http.Request) {
-	username, ok := requireUser(w, r)
+	me, ok := requireActive(w, r)
 	if !ok {
 		return
 	}
@@ -117,7 +120,7 @@ func (s *Server) handleSavePlayback(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSong(w, r, body.SongID) {
 		return
 	}
-	if err := s.store.SavePlaybackPosition(r.Context(), username, body.SongID, body.Position); err != nil {
+	if err := s.store.SavePlaybackPosition(r.Context(), me.Username, body.SongID, body.Position); err != nil {
 		s.serverError(w, "Could not save playback position", err)
 		return
 	}

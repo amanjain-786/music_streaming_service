@@ -21,11 +21,47 @@ Copy `config.example.json` to `config.json`, then replace the placeholder media 
 }
 ```
 
-`config.json` is ignored by Git, while `config.example.json` contains only placeholders and is safe to commit. Paths may be absolute or relative to `config.json`. The config is shared by the server and catalog scanner. The database and credentials should be kept private. `users.txt` is ignored by Git and must contain one username and password per line, separated by whitespace or a tab.
+`config.json` is ignored by Git, while `config.example.json` contains only placeholders and is safe to commit. Paths may be absolute or relative to `config.json`. The config is shared by the server and catalog scanner. Keep the database private: it holds accounts (bcrypt password hashes) and the key that signs login tokens.
+
+`credentials_file` is only read by the one-time `import-users` command (see below). Accounts live in the database.
 
 ## Commands
 
 Run commands from this project directory.
+
+### Accounts
+
+Create the first admin before starting the server. You're asked for the password twice; typing is hidden. Flags go before the name.
+
+```powershell
+go run ./cmd/musicstream add-user --admin aman
+go run ./cmd/musicstream add-user guest            # a regular user
+```
+
+Coming from the old plain-text `users.txt`? Import it once, choosing who becomes admin, then delete the file. Passwords are stored as bcrypt hashes; running it again skips existing users.
+
+```powershell
+go run ./cmd/musicstream import-users --admin-user aman
+go run ./cmd/musicstream import-users --file path\to\users.txt
+```
+
+Forgot the admin password? Stop the server, then:
+
+```powershell
+go run ./cmd/musicstream reset-password aman
+```
+
+Everything else happens in the app. Every user can change their password and sign out on all devices from **Account** in the menu. Admins also get **Manage users**, where they can:
+
+- add users;
+- **pause** someone: they can sign in and browse but not play;
+- **remove** someone: deletes their playlists and history and signs them out on their next request;
+- reset someone's password;
+- promote someone to admin, or demote them.
+
+An admin can't pause, demote or remove themselves, so at least one admin always remains.
+
+### Library and server
 
 Build the catalog before the first server start:
 
@@ -45,7 +81,7 @@ The server is also the default command:
 go run ./cmd/musicstream
 ```
 
-Use a different config file with either command:
+Use a different config file with any command:
 
 ```powershell
 go run ./cmd/musicstream scan --config path\to\config.json
@@ -71,6 +107,15 @@ The server does not scan folders at startup or for each page request. Its librar
 
 Play counts and resume positions are keyed by stable song ID: `song_play_counts` stores global totals, `user_song_plays` stores each user's totals, and `user_playback_state` stores each user's last song and position. The reset command clears these records and drops the old path-based `plays`, `user_plays`, and `playback_state` tables. Normal server and scan startup do not migrate or clear play data. New timestamps use SQLite's `CURRENT_TIMESTAMP` format.
 
+## How sign-in works
+
+Signing in sets two HttpOnly, SameSite=Strict cookies, so page scripts can never read them:
+
+- **Access token:** a JWT signed with HMAC-SHA256, valid for 15 minutes, sent with every request. The server checks the signature without a database query. It also checks an in-memory table of users, so a removed user, a password change or "sign out everywhere" takes effect on the very next request.
+- **Refresh token:** a random 256-bit value, valid for 30 days, sent only to `/api/auth/*`. Only its SHA-256 hash is stored. Each use replaces it with a new one (rotation). If a replaced token is used again later, the whole login is revoked, because that means a copy was stolen.
+
+Every authenticated response carries `X-Account-Status: active|paused`. The page reloads when this changes, so pausing or resuming someone shows up on their next request. See `learnings/03-authentication.md` for the full design.
+
 ## Project layout
 
 ```
@@ -78,7 +123,7 @@ cmd/musicstream/     command-line entry point: server, scan, reset-play-data
 internal/config/     loads and validates config.json
 internal/catalog/    scans media folders into the songs / media_locations tables
 internal/store/      opens SQLite, runs schema migrations, all app queries
-internal/auth/       credentials, sessions, login rate limiting, auth middleware
+internal/auth/       accounts, passwords, JWT access + refresh tokens, middleware
 internal/server/     HTTP routes, handlers and page rendering
 web/templates/       HTML templates (index, login)
 web/static/          CSS, JavaScript and icons

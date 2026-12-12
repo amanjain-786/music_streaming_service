@@ -1,6 +1,15 @@
 package server
 
+// Login, logout and token refresh.
+//
+//   GET  /login              the login form
+//   POST /login              username + password (HTML form) -> cookies, redirect
+//   POST /logout             end this device's login
+//   POST /api/auth/refresh   refresh cookie -> new access (+ refresh) cookie
+//   GET  /api/me             who am I? Used by the page to re-check its session
+
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -37,30 +46,77 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	next = auth.SafeNextPath(r.Form.Get("next"))
 	username := strings.TrimSpace(r.Form.Get("username"))
 
-	ok, err := auth.CheckCredentials(s.credentialsFile, username, r.Form.Get("password"))
-	if err != nil {
-		s.log.Error("authentication is not configured", "file", s.credentialsFile, "err", err)
-		http.Error(w, "Authentication is not configured. Check users.txt.", http.StatusServiceUnavailable)
-		return
-	}
-	if !ok {
+	_, tokens, err := s.auth.Login(r.Context(), username, r.Form.Get("password"))
+	if errors.Is(err, auth.ErrBadCredentials) {
 		s.render(w, http.StatusUnauthorized, "login.html", loginPage{"Invalid username or password.", next})
 		return
 	}
-
-	token, expires, err := s.sessions.Create(username)
 	if err != nil {
-		s.serverError(w, "Could not create session", err)
+		s.serverError(w, "Could not log in", err)
 		return
 	}
-	auth.SetSessionCookie(w, r, token, expires)
+	auth.SetAuthCookies(w, r, tokens)
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if cookie, err := r.Cookie(auth.CookieName); err == nil {
-		s.sessions.Delete(cookie.Value)
+	if cookie, err := r.Cookie(auth.RefreshCookie); err == nil {
+		if err := s.auth.Logout(r.Context(), cookie.Value); err != nil {
+			s.log.Error("could not revoke refresh token", "err", err)
+		}
 	}
-	auth.ClearSessionCookie(w, r)
+	auth.ClearAuthCookies(w, r)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+// handleRefresh trades the refresh cookie for new tokens. It's a public route
+// (the access token is usually expired when this is called) and the refresh
+// cookie is only ever sent to /api/auth/*.
+func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	var body struct{}
+	if !readJSON(w, r, &body) { // JSON-only, like every state-changing API call
+		return
+	}
+	cookie, err := r.Cookie(auth.RefreshCookie)
+	if err != nil {
+		http.Error(w, "Not logged in", http.StatusUnauthorized)
+		return
+	}
+	id, tokens, err := s.auth.Refresh(r.Context(), cookie.Value)
+	if err != nil {
+		if !errors.Is(err, auth.ErrInvalidToken) && !errors.Is(err, auth.ErrExpiredToken) &&
+			!errors.Is(err, auth.ErrRevoked) && !errors.Is(err, auth.ErrTokenReuse) {
+			s.serverError(w, "Could not refresh session", err)
+			return
+		}
+		auth.ClearAuthCookies(w, r)
+		http.Error(w, "Session ended, please log in again", http.StatusUnauthorized)
+		return
+	}
+	auth.SetAuthCookies(w, r, tokens)
+	w.Header().Set(auth.StatusHeader, id.Status)
+	s.writeJSON(w, http.StatusOK, meResponse(id, tokens.AccessExpires))
+}
+
+type me struct {
+	Username      string `json:"username"`
+	Role          string `json:"role"`
+	Status        string `json:"status"`
+	AccessExpires int64  `json:"access_expires,omitempty"` // unix seconds
+}
+
+func meResponse(id auth.Identity, accessExpires time.Time) me {
+	m := me{Username: id.Username, Role: id.Role, Status: id.Status}
+	if !accessExpires.IsZero() {
+		m.AccessExpires = accessExpires.Unix()
+	}
+	return m
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	id, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	s.writeJSON(w, http.StatusOK, meResponse(id, time.Time{}))
 }

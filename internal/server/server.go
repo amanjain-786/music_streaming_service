@@ -20,7 +20,6 @@ import (
 )
 
 const (
-	sessionLifetime = 24 * time.Hour
 	loginRateLimit  = 40 // attempts per IP...
 	loginRateWindow = time.Minute
 	maxFormBytes    = 4096 // ...and the largest form body any endpoint accepts
@@ -28,24 +27,22 @@ const (
 
 // Config is what the server needs from the config file.
 type Config struct {
-	MediaRoots      []string
-	CredentialsFile string
+	MediaRoots []string
 }
 
 // Server holds everything the handlers share.
 type Server struct {
-	store           *store.Store
-	sessions        *auth.Sessions
-	loginLimiter    *auth.RateLimiter
-	credentialsFile string
-	mediaRoots      []string
-	templates       *template.Template
-	static          fs.FS
-	log             *slog.Logger
+	store        *store.Store
+	auth         *auth.Service
+	loginLimiter *auth.RateLimiter
+	mediaRoots   []string
+	templates    *template.Template
+	static       fs.FS
+	log          *slog.Logger
 }
 
 // New builds a Server. Templates are parsed once here rather than on every request.
-func New(st *store.Store, cfg Config, logger *slog.Logger) (*Server, error) {
+func New(st *store.Store, authService *auth.Service, cfg Config, logger *slog.Logger) (*Server, error) {
 	templates, err := template.ParseFS(web.FS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)
@@ -55,14 +52,13 @@ func New(st *store.Store, cfg Config, logger *slog.Logger) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		store:           st,
-		sessions:        auth.NewSessions(sessionLifetime),
-		loginLimiter:    auth.NewRateLimiter(loginRateLimit, loginRateWindow),
-		credentialsFile: cfg.CredentialsFile,
-		mediaRoots:      cfg.MediaRoots,
-		templates:       templates,
-		static:          static,
-		log:             logger,
+		store:        st,
+		auth:         authService,
+		loginLimiter: auth.NewRateLimiter(loginRateLimit, loginRateWindow),
+		mediaRoots:   cfg.MediaRoots,
+		templates:    templates,
+		static:       static,
+		log:          logger,
 	}, nil
 }
 
@@ -87,6 +83,9 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
 	s.log.Info("music server started", "url", "http://localhost"+addr)
+	if s.auth.UserCount() == 0 {
+		s.log.Warn("no accounts exist yet; create an admin with: musicstream add-user --admin <name>")
+	}
 
 	select {
 	case err := <-serveErr:

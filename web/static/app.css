@@ -673,6 +673,67 @@ video {
 .logout-btn:hover {
   border-color: var(--accent);
 }
+.menu-user {
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.menu-user strong {
+  color: var(--text);
+}
+.role-badge {
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(125, 211, 252, 0.15);
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.menu-links {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.menu-link {
+  flex: 1;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 0.86rem;
+  text-align: center;
+  text-decoration: none;
+}
+.menu-link:hover {
+  border-color: var(--accent);
+}
+
+/* Shown at the top of the library when the admin has paused this account. */
+.paused-banner {
+  margin-bottom: 8px;
+  padding: 14px 16px;
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  border-radius: 12px;
+  background: rgba(251, 191, 36, 0.1);
+  color: #fde68a;
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+.paused-banner strong {
+  display: block;
+  margin-bottom: 2px;
+  color: #fbbf24;
+}
+.paused-banner.is-nudged {
+  animation: nudge 0.4s ease;
+}
+@keyframes nudge {
+  25% { translate: -6px 0; }
+  75% { translate: 6px 0; }
+}
 
 /* =====================================================================
    8b. PLAYLISTS (list in the menu drawer + "add to playlist" dialog)

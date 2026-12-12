@@ -58,7 +58,12 @@ func TestLegacyVersionedDatabaseIsUpgraded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range []string{`DROP TABLE playlist_songs`, `PRAGMA user_version = 2`} {
+	// Make it look like a database from before versioning: no tables added by
+	// later migrations, playlist_songs missing, version 2.
+	for _, statement := range []string{
+		`DROP TABLE playlist_songs`, `DROP TABLE refresh_tokens`, `DROP TABLE users`,
+		`DROP TABLE app_secrets`, `PRAGMA user_version = 2`,
+	} {
 		if _, err := st.db.Exec(statement); err != nil {
 			t.Fatal(err)
 		}

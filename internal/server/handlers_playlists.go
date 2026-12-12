@@ -34,7 +34,7 @@ type playlist struct {
 }
 
 func (s *Server) handleListPlaylists(w http.ResponseWriter, r *http.Request) {
-	username, ok := requireUser(w, r)
+	me, ok := requireUser(w, r)
 	if !ok {
 		return
 	}
@@ -50,7 +50,7 @@ func (s *Server) handleListPlaylists(w http.ResponseWriter, r *http.Request) {
 		byID[song.ID] = song
 	}
 
-	rows, err := s.store.Playlists(r.Context(), username)
+	rows, err := s.store.Playlists(r.Context(), me.Username)
 	if err != nil {
 		s.serverError(w, "Could not read playlists", err)
 		return
@@ -69,7 +69,7 @@ func (s *Server) handleListPlaylists(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
-	username, ok := requireUser(w, r)
+	me, ok := requireActive(w, r)
 	if !ok {
 		return
 	}
@@ -84,7 +84,7 @@ func (s *Server) handleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Playlist name must be 1-100 characters", http.StatusBadRequest)
 		return
 	}
-	id, err := s.store.CreatePlaylist(r.Context(), username, name)
+	id, err := s.store.CreatePlaylist(r.Context(), me.Username, name)
 	if err != nil {
 		s.serverError(w, "Could not create playlist", err)
 		return
@@ -93,7 +93,7 @@ func (s *Server) handleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
-	username, ok := requireUser(w, r)
+	me, ok := requireActive(w, r)
 	if !ok {
 		return
 	}
@@ -101,7 +101,7 @@ func (s *Server) handleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := s.store.DeletePlaylist(r.Context(), username, playlistID)
+	err := s.store.DeletePlaylist(r.Context(), me.Username, playlistID)
 	if errors.Is(err, store.ErrNotFound) {
 		http.Error(w, "Playlist not found", http.StatusNotFound)
 		return
@@ -114,7 +114,7 @@ func (s *Server) handleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAddToPlaylist(w http.ResponseWriter, r *http.Request) {
-	username, ok := requireUser(w, r)
+	me, ok := requireActive(w, r)
 	if !ok {
 		return
 	}
@@ -128,7 +128,7 @@ func (s *Server) handleAddToPlaylist(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) || !s.requireSong(w, r, body.SongID) {
 		return
 	}
-	err := s.store.AddSongToPlaylist(r.Context(), username, playlistID, body.SongID)
+	err := s.store.AddSongToPlaylist(r.Context(), me.Username, playlistID, body.SongID)
 	if errors.Is(err, store.ErrNotFound) {
 		http.Error(w, "Playlist not found", http.StatusNotFound)
 		return
@@ -141,7 +141,7 @@ func (s *Server) handleAddToPlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRemoveFromPlaylist(w http.ResponseWriter, r *http.Request) {
-	username, ok := requireUser(w, r)
+	me, ok := requireActive(w, r)
 	if !ok {
 		return
 	}
@@ -153,7 +153,7 @@ func (s *Server) handleRemoveFromPlaylist(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	if err := s.store.RemoveSongFromPlaylist(r.Context(), username, playlistID, songID); err != nil {
+	if err := s.store.RemoveSongFromPlaylist(r.Context(), me.Username, playlistID, songID); err != nil {
 		s.serverError(w, "Could not remove song", err)
 		return
 	}

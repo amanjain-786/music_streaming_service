@@ -83,13 +83,35 @@ func (s *Server) serverError(w http.ResponseWriter, message string, err error) {
 	http.Error(w, message, http.StatusInternalServerError)
 }
 
-// requireUser returns the logged-in username. The auth middleware guarantees
-// one for every non-public route, so a miss here is a programming error,
-// answered with 401 rather than a crash.
-func requireUser(w http.ResponseWriter, r *http.Request) (string, bool) {
-	username, ok := auth.User(r.Context())
+// requireUser returns the logged-in user. The auth middleware guarantees one
+// for every non-public route, so a miss here is a programming error, answered
+// with 401 rather than a crash.
+func requireUser(w http.ResponseWriter, r *http.Request) (auth.Identity, bool) {
+	id, ok := auth.FromContext(r.Context())
 	if !ok {
 		http.Error(w, "Authentication required", http.StatusUnauthorized)
 	}
-	return username, ok
+	return id, ok
+}
+
+// requireActive is requireUser for actions a paused account may not take:
+// playing music and changing playlists. It answers 403 for paused users.
+func requireActive(w http.ResponseWriter, r *http.Request) (auth.Identity, bool) {
+	id, ok := requireUser(w, r)
+	if ok && !id.IsActive() {
+		http.Error(w, "Your account is paused by the admin", http.StatusForbidden)
+		return id, false
+	}
+	return id, ok
+}
+
+// requireAdmin is requireUser for the admin API. Non-admins get 404, not 403:
+// they shouldn't even learn that the admin endpoints exist.
+func requireAdmin(w http.ResponseWriter, r *http.Request) (auth.Identity, bool) {
+	id, ok := requireUser(w, r)
+	if ok && !id.IsAdmin() {
+		http.Error(w, "404 page not found", http.StatusNotFound)
+		return id, false
+	}
+	return id, ok
 }

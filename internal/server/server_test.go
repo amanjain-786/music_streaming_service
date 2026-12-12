@@ -19,13 +19,22 @@ import (
 	"musicstream/internal/store"
 )
 
+func init() { auth.UseFastHashingForTests() }
+
 // testApp is a real Server on a temporary database and media folder holding
-// one song, with two accounts: alice / pw and bob / pw2.
+// one song, with three accounts: root (admin), alice and bob.
 type testApp struct {
 	t      *testing.T
 	h      http.Handler
+	auth   *auth.Service
 	songID int64
+	ids    map[string]int64 // username -> user ID
 }
+
+// session is the cookies a browser would hold after logging in.
+type session []*http.Cookie
+
+var passwords = map[string]string{"root": "rootpass1", "alice": "alicepass", "bob": "bobpass12"}
 
 func newTestApp(t *testing.T) *testApp {
 	t.Helper()
@@ -38,11 +47,6 @@ func newTestApp(t *testing.T) *testApp {
 	if err := os.WriteFile(filepath.Join(root, "song.mp3"), []byte("fake mp3 bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	users := filepath.Join(base, "users.txt")
-	if err := os.WriteFile(users, []byte("alice pw\nbob pw2\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	st, err := store.Open(ctx, filepath.Join(base, "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -57,40 +61,80 @@ func newTestApp(t *testing.T) *testApp {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv, err := New(st, Config{MediaRoots: []string{root}, CredentialsFile: users}, logger)
+	svc, err := auth.NewService(ctx, st, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &testApp{t: t, h: srv.Handler(), songID: songs[0].ID}
+	ids := map[string]int64{}
+	for _, name := range []string{"root", "alice", "bob"} {
+		role := "user"
+		if name == "root" {
+			role = "admin"
+		}
+		u, err := svc.CreateUser(ctx, name, passwords[name], role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = u.ID
+	}
+	srv, err := New(st, svc, Config{MediaRoots: []string{root}}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testApp{t: t, h: srv.Handler(), auth: svc, songID: songs[0].ID, ids: ids}
 }
 
-// login posts the login form and returns the response and session cookie.
-func (a *testApp) login(user, pass string) (*httptest.ResponseRecorder, *http.Cookie) {
+// login posts the login form and returns the response and the cookies set.
+func (a *testApp) login(user, pass string) (*httptest.ResponseRecorder, session) {
 	a.t.Helper()
 	form := url.Values{"username": {user}, "password": {pass}, "next": {"/?song=1"}}
 	req := httptest.NewRequest("POST", "/login", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	a.h.ServeHTTP(rec, req)
-	for _, c := range rec.Result().Cookies() {
-		if c.Name == auth.CookieName {
-			return rec, c
-		}
-	}
-	return rec, nil
+	return rec, session(rec.Result().Cookies())
 }
 
-func (a *testApp) mustLogin(user, pass string) *http.Cookie {
+func (a *testApp) mustLogin(user string) session {
 	a.t.Helper()
-	_, cookie := a.login(user, pass)
-	if cookie == nil {
+	_, s := a.login(user, passwords[user])
+	if s.get(auth.AccessCookie) == nil || s.get(auth.RefreshCookie) == nil {
 		a.t.Fatalf("login as %s failed", user)
 	}
-	return cookie
+	return s
 }
 
-// do sends a request as the given session. A non-nil body is sent as JSON.
-func (a *testApp) do(cookie *http.Cookie, method, target string, body any) *httptest.ResponseRecorder {
+func (s session) get(name string) *http.Cookie {
+	for _, c := range s {
+		if c.Name == name && c.MaxAge >= 0 {
+			return c
+		}
+	}
+	return nil
+}
+
+// with returns the session updated by the Set-Cookie headers of a response.
+func (s session) with(rec *httptest.ResponseRecorder) session {
+	out := session{}
+	updated := map[string]*http.Cookie{}
+	for _, c := range rec.Result().Cookies() {
+		updated[c.Name] = c
+	}
+	for _, c := range s {
+		if u, ok := updated[c.Name]; ok {
+			c = u
+			delete(updated, c.Name)
+		}
+		out = append(out, c)
+	}
+	for _, c := range updated {
+		out = append(out, c)
+	}
+	return out
+}
+
+// do sends a request with the session's cookies. A non-nil body is sent as JSON.
+func (a *testApp) do(s session, method, target string, body any) *httptest.ResponseRecorder {
 	a.t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -104,8 +148,10 @@ func (a *testApp) do(cookie *http.Cookie, method, target string, body any) *http
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if cookie != nil {
-		req.AddCookie(cookie)
+	for _, c := range s {
+		if c.MaxAge >= 0 && c.Value != "" {
+			req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+		}
 	}
 	rec := httptest.NewRecorder()
 	a.h.ServeHTTP(rec, req)
@@ -115,21 +161,47 @@ func (a *testApp) do(cookie *http.Cookie, method, target string, body any) *http
 func TestLoginFlow(t *testing.T) {
 	app := newTestApp(t)
 
-	if rec, cookie := app.login("alice", "nope"); rec.Code != http.StatusUnauthorized || cookie != nil {
-		t.Fatalf("wrong password: %d, cookie %v; want 401 and no cookie", rec.Code, cookie)
+	if rec, s := app.login("alice", "nope"); rec.Code != http.StatusUnauthorized || len(s) != 0 {
+		t.Fatalf("wrong password: %d, cookies %v; want 401 and no cookies", rec.Code, s)
 	}
-	rec, cookie := app.login("alice", "pw")
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?song=1" || cookie == nil {
-		t.Fatalf("login: %d to %q, cookie %v; want 303 to next with a cookie", rec.Code, rec.Header().Get("Location"), cookie)
+	rec, s := app.login("alice", "alicepass")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?song=1" {
+		t.Fatalf("login: %d to %q; want 303 to next", rec.Code, rec.Header().Get("Location"))
 	}
-	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("session cookie is missing HttpOnly or SameSite=Strict: %+v", cookie)
+	access, refresh := s.get(auth.AccessCookie), s.get(auth.RefreshCookie)
+	if access == nil || refresh == nil {
+		t.Fatalf("login set cookies %v; want access and refresh", s)
+	}
+	for _, c := range []*http.Cookie{access, refresh} {
+		if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode {
+			t.Fatalf("cookie %s is missing HttpOnly or SameSite=Strict", c.Name)
+		}
+	}
+	if access.Path != "/" || refresh.Path != "/api/auth" {
+		t.Fatalf("cookie paths: access %q, refresh %q; want / and /api/auth", access.Path, refresh.Path)
+	}
+
+	// Refresh rotates the refresh token; logout revokes it.
+	refreshed := app.do(s, "POST", "/api/auth/refresh", map[string]any{})
+	if refreshed.Code != http.StatusOK {
+		t.Fatalf("refresh: %d %s", refreshed.Code, refreshed.Body)
+	}
+	next := s.with(refreshed)
+	if next.get(auth.RefreshCookie).Value == refresh.Value {
+		t.Fatal("refresh did not rotate the refresh token")
+	}
+	if rec := app.do(next, "GET", "/api/me", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"alice"`) {
+		t.Fatalf("/api/me after refresh: %d %s", rec.Code, rec.Body)
+	}
+	app.do(next, "POST", "/logout", nil)
+	if rec := app.do(next, "POST", "/api/auth/refresh", map[string]any{}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("refresh after logout: %d; want 401", rec.Code)
 	}
 }
 
 func TestIndexIdentifiesSongsByID(t *testing.T) {
 	app := newTestApp(t)
-	page := app.do(app.mustLogin("alice", "pw"), "GET", "/", nil)
+	page := app.do(app.mustLogin("alice"), "GET", "/", nil)
 	body := page.Body.String()
 	if page.Code != http.StatusOK || !strings.Contains(body, fmt.Sprintf(`data-song-id="%d"`, app.songID)) {
 		t.Fatalf("index: %d; want 200 with data-song-id=%d", page.Code, app.songID)
@@ -141,15 +213,15 @@ func TestIndexIdentifiesSongsByID(t *testing.T) {
 
 func TestStreamByID(t *testing.T) {
 	app := newTestApp(t)
-	cookie := app.mustLogin("alice", "pw")
+	me := app.mustLogin("alice")
 
-	rec := app.do(cookie, "GET", fmt.Sprintf("/api/songs/%d/stream", app.songID), nil)
+	rec := app.do(me, "GET", fmt.Sprintf("/api/songs/%d/stream", app.songID), nil)
 	if rec.Code != http.StatusOK || rec.Body.String() != "fake mp3 bytes" || rec.Header().Get("Content-Type") != "audio/mpeg" {
 		t.Fatalf("stream: %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 
 	req := httptest.NewRequest("GET", fmt.Sprintf("/api/songs/%d/stream", app.songID), nil)
-	req.AddCookie(cookie)
+	req.AddCookie(me.get(auth.AccessCookie))
 	req.Header.Set("Range", "bytes=5-7")
 	ranged := httptest.NewRecorder()
 	app.h.ServeHTTP(ranged, req)
@@ -164,7 +236,7 @@ func TestStreamByID(t *testing.T) {
 		"/api/songs/..%2Fusers/stream": http.StatusBadRequest, // there are no paths to traverse
 		"/stream?file=../users.txt":    http.StatusNotFound,   // the old route is gone
 	} {
-		if rec := app.do(cookie, "GET", target, nil); rec.Code != want {
+		if rec := app.do(me, "GET", target, nil); rec.Code != want {
 			t.Errorf("GET %s = %d; want %d", target, rec.Code, want)
 		}
 	}
@@ -172,22 +244,22 @@ func TestStreamByID(t *testing.T) {
 
 func TestPlaysAndPlaybackTakeJSONSongIDs(t *testing.T) {
 	app := newTestApp(t)
-	cookie := app.mustLogin("alice", "pw")
+	me := app.mustLogin("alice")
 
-	if rec := app.do(cookie, "POST", "/api/plays", map[string]any{"song_id": app.songID}); rec.Code != http.StatusNoContent {
+	if rec := app.do(me, "POST", "/api/plays", map[string]any{"song_id": app.songID}); rec.Code != http.StatusNoContent {
 		t.Fatalf("record play: %d %s", rec.Code, rec.Body)
 	}
-	if rec := app.do(cookie, "POST", "/api/plays", map[string]any{"song_id": 999999}); rec.Code != http.StatusNotFound {
+	if rec := app.do(me, "POST", "/api/plays", map[string]any{"song_id": 999999}); rec.Code != http.StatusNotFound {
 		t.Fatalf("play of unknown song: %d; want 404", rec.Code)
 	}
-	if rec := app.do(cookie, "POST", "/api/plays", map[string]any{"song": app.songID}); rec.Code != http.StatusBadRequest {
+	if rec := app.do(me, "POST", "/api/plays", map[string]any{"song": app.songID}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("misspelled field: %d; want 400", rec.Code)
 	}
 
 	// A form post (what a malicious page on another site could send) is refused.
 	req := httptest.NewRequest("POST", "/api/plays", strings.NewReader(fmt.Sprintf("song_id=%d", app.songID)))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.AddCookie(cookie)
+	req.AddCookie(me.get(auth.AccessCookie))
 	form := httptest.NewRecorder()
 	app.h.ServeHTTP(form, req)
 	if form.Code != http.StatusUnsupportedMediaType {
@@ -195,13 +267,13 @@ func TestPlaysAndPlaybackTakeJSONSongIDs(t *testing.T) {
 	}
 
 	save := map[string]any{"song_id": app.songID, "position": 81.5}
-	if rec := app.do(cookie, "PUT", "/api/playback", save); rec.Code != http.StatusNoContent {
+	if rec := app.do(me, "PUT", "/api/playback", save); rec.Code != http.StatusNoContent {
 		t.Fatalf("save playback: %d %s", rec.Code, rec.Body)
 	}
-	if rec := app.do(cookie, "PUT", "/api/playback", map[string]any{"song_id": app.songID, "position": -3}); rec.Code != http.StatusBadRequest {
+	if rec := app.do(me, "PUT", "/api/playback", map[string]any{"song_id": app.songID, "position": -3}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("negative position: %d; want 400", rec.Code)
 	}
-	page := app.do(cookie, "GET", "/", nil).Body.String()
+	page := app.do(me, "GET", "/", nil).Body.String()
 	if !strings.Contains(page, fmt.Sprintf(`id="savedPlaybackState"
           data-song-id="%d"`, app.songID)) || !strings.Contains(page, `data-position="81.500"`) {
 		t.Fatal("index does not offer the saved resume point")
@@ -210,8 +282,8 @@ func TestPlaysAndPlaybackTakeJSONSongIDs(t *testing.T) {
 
 func TestPlaylistsAPI(t *testing.T) {
 	app := newTestApp(t)
-	alice := app.mustLogin("alice", "pw")
-	bob := app.mustLogin("bob", "pw2")
+	alice := app.mustLogin("alice")
+	bob := app.mustLogin("bob")
 
 	created := app.do(alice, "POST", "/api/playlists", map[string]any{"name": "  Road trip  "})
 	var p playlist
@@ -258,9 +330,9 @@ func TestPlaylistsAPI(t *testing.T) {
 
 func TestNotFoundPage(t *testing.T) {
 	app := newTestApp(t)
-	cookie := app.mustLogin("alice", "pw")
+	me := app.mustLogin("alice")
 
-	page := app.do(cookie, "GET", "/no/such/page", nil)
+	page := app.do(me, "GET", "/no/such/page", nil)
 	if page.Code != http.StatusNotFound || !strings.HasPrefix(page.Header().Get("Content-Type"), "text/html") ||
 		!strings.Contains(page.Body.String(), "This track doesn't exist.") ||
 		!strings.Contains(page.Body.String(), "/no/such/page") {
@@ -268,16 +340,16 @@ func TestNotFoundPage(t *testing.T) {
 	}
 
 	// The requested path is shown on the page, so it must be HTML-escaped.
-	xss := app.do(cookie, "GET", "/%3Cscript%3Ealert(1)%3C%2Fscript%3E", nil)
+	xss := app.do(me, "GET", "/%3Cscript%3Ealert(1)%3C%2Fscript%3E", nil)
 	if strings.Contains(xss.Body.String(), "<script>alert(1)") {
 		t.Fatal("404 page reflects the path without escaping it")
 	}
 
 	// The API gets plain text, and a wrong method still gets 405.
-	if api := app.do(cookie, "GET", "/api/nothing", nil); api.Code != http.StatusNotFound || strings.Contains(api.Body.String(), "<html") {
+	if api := app.do(me, "GET", "/api/nothing", nil); api.Code != http.StatusNotFound || strings.Contains(api.Body.String(), "<html") {
 		t.Fatalf("API 404: %d %q", api.Code, api.Body.String())
 	}
-	if wrong := app.do(cookie, "GET", "/api/plays", nil); wrong.Code != http.StatusMethodNotAllowed {
+	if wrong := app.do(me, "GET", "/api/plays", nil); wrong.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET /api/plays = %d; want 405", wrong.Code)
 	}
 }
@@ -286,7 +358,7 @@ func TestLoginIsRateLimited(t *testing.T) {
 	app := newTestApp(t)
 	var last *httptest.ResponseRecorder
 	for i := 0; i <= loginRateLimit; i++ {
-		last, _ = app.login("alice", "wrong")
+		last, _ = app.login("alice", "wrongpass")
 	}
 	if last.Code != http.StatusTooManyRequests || last.Header().Get("Retry-After") == "" {
 		t.Fatalf("attempt %d: %d; want 429 with Retry-After", loginRateLimit+1, last.Code)
@@ -302,7 +374,9 @@ func TestPublicAndProtectedRoutes(t *testing.T) {
 		{"GET", "/static/app.js", http.StatusOK}, // public, no login needed
 		{"GET", "/favicon.svg", http.StatusOK},
 		{"GET", "/login", http.StatusOK},
-		{"GET", "/", http.StatusSeeOther},             // needs login
+		{"GET", "/", http.StatusSeeOther}, // needs login
+		{"GET", "/admin", http.StatusSeeOther},
+		{"GET", "/api/me", http.StatusUnauthorized},   // API calls get 401, not a redirect
 		{"GET", "/no/such/page", http.StatusSeeOther}, // 404s aren't revealed before login
 		{"POST", "/api/plays", http.StatusUnauthorized},
 	}
@@ -310,5 +384,182 @@ func TestPublicAndProtectedRoutes(t *testing.T) {
 		if rec := app.do(nil, c.method, c.target, nil); rec.Code != c.want {
 			t.Errorf("%s %s = %d; want %d", c.method, c.target, rec.Code, c.want)
 		}
+	}
+}
+
+func TestAdminAPIIsForAdminsOnly(t *testing.T) {
+	app := newTestApp(t)
+	alice := app.mustLogin("alice")
+
+	// Non-admins can't even tell the admin area exists.
+	if rec := app.do(alice, "GET", "/api/admin/users", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("alice lists users: %d; want 404", rec.Code)
+	}
+	if rec := app.do(alice, "POST", "/api/admin/users", map[string]any{"username": "eve", "password": "evepass123"}); rec.Code != http.StatusNotFound {
+		t.Fatalf("alice creates a user: %d; want 404", rec.Code)
+	}
+	if rec := app.do(alice, "GET", "/admin", nil); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "This track doesn't exist") {
+		t.Fatalf("alice opens /admin: %d; want the 404 page", rec.Code)
+	}
+	if page := app.do(alice, "GET", "/", nil).Body.String(); strings.Contains(page, `href="/admin"`) {
+		t.Fatal("the menu shows 'Manage users' to a non-admin")
+	}
+
+	root := app.mustLogin("root")
+	if rec := app.do(root, "GET", "/admin", nil); rec.Code != http.StatusOK {
+		t.Fatalf("root opens /admin: %d", rec.Code)
+	}
+	if page := app.do(root, "GET", "/", nil).Body.String(); !strings.Contains(page, `href="/admin"`) {
+		t.Fatal("the menu hides 'Manage users' from the admin")
+	}
+	listed := app.do(root, "GET", "/api/admin/users", nil)
+	if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), "password") {
+		t.Fatalf("list users: %d %s (must never include password hashes)", listed.Code, listed.Body)
+	}
+}
+
+func TestAdminCreatesUsers(t *testing.T) {
+	app := newTestApp(t)
+	root := app.mustLogin("root")
+
+	created := app.do(root, "POST", "/api/admin/users", map[string]any{"username": "carol", "password": "carolpass1"})
+	if created.Code != http.StatusCreated || !strings.Contains(created.Body.String(), `"role":"user"`) {
+		t.Fatalf("create: %d %s", created.Code, created.Body)
+	}
+	if _, s := app.login("carol", "carolpass1"); s.get(auth.AccessCookie) == nil {
+		t.Fatal("the new user can't log in")
+	}
+	for name, body := range map[string]map[string]any{
+		"duplicate (any case)": {"username": "Carol", "password": "carolpass1"},
+		"short password":       {"username": "dave", "password": "short"},
+		"bad username":         {"username": "d a v e", "password": "davepass12"},
+		"bad role":             {"username": "dave", "password": "davepass12", "role": "superuser"},
+	} {
+		if rec := app.do(root, "POST", "/api/admin/users", body); rec.Code < 400 {
+			t.Errorf("%s: %d; want an error", name, rec.Code)
+		}
+	}
+}
+
+func TestPausedUserCanBrowseButNotPlay(t *testing.T) {
+	app := newTestApp(t)
+	root, alice := app.mustLogin("root"), app.mustLogin("alice")
+	stream := fmt.Sprintf("/api/songs/%d/stream", app.songID)
+	userURL := fmt.Sprintf("/api/admin/users/%d", app.ids["alice"])
+
+	if rec := app.do(root, "PATCH", userURL, map[string]any{"status": "paused"}); rec.Code != http.StatusNoContent {
+		t.Fatalf("pause: %d %s", rec.Code, rec.Body)
+	}
+
+	// Alice's existing session sees the change on her very next request.
+	rec := app.do(alice, "GET", stream, nil)
+	if rec.Code != http.StatusForbidden || rec.Header().Get(auth.StatusHeader) != "paused" {
+		t.Fatalf("paused stream: %d, status header %q; want 403 and paused", rec.Code, rec.Header().Get(auth.StatusHeader))
+	}
+	for _, c := range []struct{ method, target string }{{"POST", "/api/plays"}, {"POST", "/api/playlists"}} {
+		if rec := app.do(alice, c.method, c.target, map[string]any{"song_id": app.songID, "name": "x"}); rec.Code != http.StatusForbidden {
+			t.Errorf("paused %s %s: %d; want 403", c.method, c.target, rec.Code)
+		}
+	}
+	page := app.do(alice, "GET", "/", nil)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Your account is paused") ||
+		!strings.Contains(page.Body.String(), `data-account-status="paused"`) {
+		t.Fatalf("paused library page: %d, banner missing", page.Code)
+	}
+	if rec := app.do(alice, "GET", "/api/playlists", nil); rec.Code != http.StatusOK {
+		t.Fatalf("paused user listing playlists: %d; want 200 (browsing is allowed)", rec.Code)
+	}
+	if _, s := app.login("alice", "alicepass"); s.get(auth.AccessCookie) == nil {
+		t.Fatal("a paused user can't log in")
+	}
+
+	if rec := app.do(root, "PATCH", userURL, map[string]any{"status": "active"}); rec.Code != http.StatusNoContent {
+		t.Fatalf("resume: %d", rec.Code)
+	}
+	if rec := app.do(alice, "GET", stream, nil); rec.Code != http.StatusOK || rec.Header().Get(auth.StatusHeader) != "active" {
+		t.Fatalf("after resume: %d %q", rec.Code, rec.Header().Get(auth.StatusHeader))
+	}
+}
+
+func TestRemovedUserIsSignedOutImmediately(t *testing.T) {
+	app := newTestApp(t)
+	root, alice := app.mustLogin("root"), app.mustLogin("alice")
+	app.do(alice, "POST", "/api/playlists", map[string]any{"name": "Mine"})
+
+	if rec := app.do(root, "DELETE", fmt.Sprintf("/api/admin/users/%d", app.ids["alice"]), nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("remove: %d %s", rec.Code, rec.Body)
+	}
+	// Her access token hasn't expired, but it stops working at once...
+	if rec := app.do(alice, "GET", "/api/me", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("removed user's next request: %d; want 401", rec.Code)
+	}
+	// ...and the refresh token can't bring her back.
+	if rec := app.do(alice, "POST", "/api/auth/refresh", map[string]any{}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("removed user's refresh: %d; want 401", rec.Code)
+	}
+	if rec, _ := app.login("alice", "alicepass"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("removed user logging in: %d; want 401", rec.Code)
+	}
+	if rec := app.do(root, "DELETE", fmt.Sprintf("/api/admin/users/%d", app.ids["alice"]), nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("removing her twice: %d; want 404", rec.Code)
+	}
+}
+
+func TestAdminCantLockThemselvesOut(t *testing.T) {
+	app := newTestApp(t)
+	root := app.mustLogin("root")
+	me := fmt.Sprintf("/api/admin/users/%d", app.ids["root"])
+	for _, c := range []struct {
+		method string
+		body   any
+	}{
+		{"PATCH", map[string]any{"status": "paused"}},
+		{"PATCH", map[string]any{"role": "user"}},
+		{"DELETE", nil},
+	} {
+		if rec := app.do(root, c.method, me, c.body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s on myself %v: %d; want 400", c.method, c.body, rec.Code)
+		}
+	}
+	// Promoting someone else works, and takes effect on their next request.
+	alice := app.mustLogin("alice")
+	app.do(root, "PATCH", fmt.Sprintf("/api/admin/users/%d", app.ids["alice"]), map[string]any{"role": "admin"})
+	if rec := app.do(alice, "GET", "/api/admin/users", nil); rec.Code != http.StatusOK {
+		t.Fatalf("newly promoted alice lists users: %d; want 200", rec.Code)
+	}
+}
+
+func TestPasswordChangesSignOutOtherDevices(t *testing.T) {
+	app := newTestApp(t)
+	laptop, phone := app.mustLogin("alice"), app.mustLogin("alice")
+
+	if rec := app.do(laptop, "PUT", "/api/account/password",
+		map[string]any{"current_password": "wrong", "new_password": "newalicepass"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("wrong current password: %d; want 400", rec.Code)
+	}
+	rec := app.do(laptop, "PUT", "/api/account/password",
+		map[string]any{"current_password": "alicepass", "new_password": "newalicepass"})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("change password: %d %s", rec.Code, rec.Body)
+	}
+	laptop = laptop.with(rec)
+	if rec := app.do(laptop, "GET", "/api/me", nil); rec.Code != http.StatusOK {
+		t.Fatalf("the device that changed the password: %d; want still signed in", rec.Code)
+	}
+	if rec := app.do(phone, "GET", "/api/me", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("the other device: %d; want signed out", rec.Code)
+	}
+	if _, s := app.login("alice", "newalicepass"); s.get(auth.AccessCookie) == nil {
+		t.Fatal("can't log in with the new password")
+	}
+
+	// Admin reset works the same way, for someone else.
+	root := app.mustLogin("root")
+	if rec := app.do(root, "PUT", fmt.Sprintf("/api/admin/users/%d/password", app.ids["alice"]),
+		map[string]any{"password": "resetpass1"}); rec.Code != http.StatusNoContent {
+		t.Fatalf("admin reset: %d %s", rec.Code, rec.Body)
+	}
+	if rec := app.do(laptop, "GET", "/api/me", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("after admin reset, alice's laptop: %d; want signed out", rec.Code)
 	}
 }

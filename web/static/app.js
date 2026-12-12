@@ -8,6 +8,7 @@
      6. QUEUE    add / play next / render the queue panel
      7. DRAWERS  hamburger menu + queue drawer on small screens
      8. EVENTS   all addEventListener calls in one place
+     8b. SESSION  token refresh, account status, signed-out handling
      9. START    what runs on page load
    ===================================================================== */
 
@@ -360,6 +361,10 @@ function setVideoWidth(value, save = true) {
 function playTrack(id, title, options = {}) {
   const { fromHistory = false, startAt = 0, startPaused = false } = options;
   if (!id) return;
+  if (isPaused) {
+    nudgePausedBanner(); // a paused account can browse but not play
+    return;
+  }
   id = String(id);
 
   const media = mediaFor(id);
@@ -451,15 +456,20 @@ function pushSongToUrl(id) {
   if (location.search !== search) history.pushState({ id }, "", "/" + search);
 }
 
-// Send a JSON request. Returns the fetch() promise.
+// Send a JSON request. Returns a promise of the Response.
+// Normal requests go through authFetch (refresh on 401, status checks).
+// keepalive requests are sent while the page is closing, so they skip that.
 function sendJSON(method, url, body, { keepalive = false } = {}) {
-  return fetch(url, {
+  const options = {
     method,
-    credentials: "same-origin",
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
-    keepalive, // lets the request finish even while the page is closing
-  });
+  };
+  if (keepalive) {
+    // lets the request finish even while the page is closing
+    return fetch(url, { ...options, credentials: "same-origin", keepalive: true });
+  }
+  return authFetch(url, options);
 }
 
 // Tell the server where we are in the song (also called every 5s while playing).
@@ -996,6 +1006,7 @@ dom.scrub.addEventListener("change", () => {
     if (state.activeMedia === media) savePlaybackProgress();
   });
   media.addEventListener("ended", handleMediaEnded);
+  media.addEventListener("error", () => handleMediaError(media));
 });
 
 // ---- Headphone / lock-screen controls ----
@@ -1058,6 +1069,110 @@ window.addEventListener("popstate", () => {
 });
 
 /* ---------------------------------------------------------------------
+   8b. SESSION
+       Login gives the browser two HttpOnly cookies this script can't read:
+       a 15-minute access token sent with every request, and a 30-day
+       refresh token that buys a new access token at /api/auth/refresh.
+       This section keeps the access token fresh and reacts when the server
+       says the account changed.
+   --------------------------------------------------------------------- */
+const accountStatus = document.body.dataset.accountStatus; // "active" | "paused"
+const isPaused = accountStatus === "paused";
+const REFRESH_EVERY_MS = 10 * 60 * 1000; // well inside the 15-minute token life
+let lastRefresh = 0;
+let refreshing = null; // the refresh request in flight, shared by all callers
+
+// Get a new access token. Several callers at once share one request.
+function refreshSession() {
+  if (!refreshing) {
+    refreshing = fetch("/api/auth/refresh", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    })
+      .then((response) => {
+        if (response.ok) lastRefresh = Date.now();
+        checkAccountStatus(response);
+        return response.ok;
+      })
+      .catch(() => false)
+      .finally(() => {
+        refreshing = null;
+      });
+  }
+  return refreshing;
+}
+
+function refreshIfDue() {
+  if (Date.now() - lastRefresh >= REFRESH_EVERY_MS) refreshSession();
+}
+
+// Every API response carries X-Account-Status. If the admin paused or
+// resumed this account since the page was drawn, redraw it.
+function checkAccountStatus(response) {
+  const status = response.headers.get("X-Account-Status");
+  if (status && status !== accountStatus) location.reload();
+}
+
+function goToLogin() {
+  location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search);
+}
+
+// fetch() that survives an expired access token: on 401 it refreshes once and
+// retries. If that fails too, the account is gone or signed out, so go to login.
+async function authFetch(url, options = {}) {
+  const send = () => fetch(url, { credentials: "same-origin", ...options });
+  let response = await send();
+  if (response.status === 401) {
+    if (await refreshSession()) response = await send();
+    if (response.status === 401) {
+      goToLogin();
+      return response;
+    }
+  }
+  checkAccountStatus(response);
+  return response;
+}
+
+// <audio>/<video> load the stream themselves, so authFetch can't help them.
+// When one fails, ask the server who we are: that refreshes an expired
+// session, reloads a paused account, or sends a removed one to login. If the
+// session is fine afterwards, retry the song once from where it stopped.
+async function handleMediaError(media) {
+  if (media !== state.activeMedia || !state.currentId || !media.getAttribute("src")) {
+    return; // clearing src on purpose also fires "error"
+  }
+  const id = state.currentId;
+  const response = await authFetch("/api/me");
+  if (!response.ok || id !== state.currentId || media.dataset.retried === id) {
+    syncActive();
+    return;
+  }
+  media.dataset.retried = id;
+  const resumeAt = media.currentTime;
+  loadSource(media, id, resumeAt, false);
+  media.play().catch(() => syncActive());
+}
+
+function nudgePausedBanner() {
+  const banner = document.getElementById("pausedBanner");
+  if (!banner) return;
+  banner.scrollIntoView({ behavior: "smooth", block: "center" });
+  banner.classList.remove("is-nudged");
+  void banner.offsetWidth; // restart the animation
+  banner.classList.add("is-nudged");
+}
+
+// Refresh now (the page may have loaded near the end of a token's life),
+// then every 10 minutes, and when the tab comes back after being hidden.
+refreshSession();
+window.setInterval(refreshIfDue, 60 * 1000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refreshIfDue();
+});
+
+/* ---------------------------------------------------------------------
    9. START
    --------------------------------------------------------------------- */
 buildLibraryIndex();
@@ -1078,7 +1193,7 @@ const resume = dom.savedPlaybackState?.dataset; // { songId, title, position }
 
 if (songFromUrl && library.has(songFromUrl) && songFromUrl !== resume?.songId) {
   playTrack(songFromUrl, titleFor(songFromUrl), { fromHistory: true });
-} else if (resume) {
+} else if (resume && !isPaused) {
   playTrack(resume.songId, resume.title, {
     fromHistory: true,
     startAt: Number(resume.position),

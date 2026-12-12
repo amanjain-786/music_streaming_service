@@ -27,7 +27,9 @@ const baselineVersion = 3
 type migration func(ctx context.Context, tx *sql.Tx) error
 
 // migrations[i] moves the database from baselineVersion+i to baselineVersion+i+1.
-var migrations = []migration{}
+var migrations = []migration{
+	migrateUsersAndTokens, // 3 -> 4
+}
 
 // latestVersion is the schema version this build expects.
 func latestVersion() int { return baselineVersion + len(migrations) }
@@ -116,6 +118,48 @@ func migrateBaseline(ctx context.Context, tx *sql.Tx) error {
 			PRIMARY KEY (playlist_id, song_id),
 			FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
 			FOREIGN KEY (song_id) REFERENCES songs(id)
+		);
+	`)
+	return err
+}
+
+// migrateUsersAndTokens moves accounts from the plain-text users.txt into the
+// database, and adds storage for refresh tokens and server secrets.
+func migrateUsersAndTokens(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+		CREATE TABLE users (
+			id            INTEGER PRIMARY KEY,
+			-- COLLATE NOCASE: "Aman" and "aman" are the same account
+			username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+			password_hash TEXT NOT NULL,              -- bcrypt, never the password
+			role          TEXT NOT NULL DEFAULT 'user'   CHECK (role IN ('admin', 'user')),
+			status        TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused')),
+			-- Every access token carries the version it was issued with.
+			-- Bumping it (password change, "log out everywhere") makes all
+			-- older tokens invalid at once.
+			token_version INTEGER NOT NULL DEFAULT 1,
+			created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+
+		CREATE TABLE refresh_tokens (
+			id         INTEGER PRIMARY KEY,
+			user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			-- All tokens descended from one login share a family. If an old
+			-- token is ever reused, the whole family (that login) is revoked.
+			family     TEXT NOT NULL,
+			token_hash TEXT NOT NULL UNIQUE,         -- SHA-256 of the token
+			expires_at INTEGER NOT NULL,             -- unix seconds
+			used_at    INTEGER,                      -- set when rotated
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE INDEX idx_refresh_tokens_family ON refresh_tokens(family);
+		CREATE INDEX idx_refresh_tokens_user ON refresh_tokens(user_id);
+
+		-- Random server-side secrets, e.g. the key that signs access tokens.
+		CREATE TABLE app_secrets (
+			name  TEXT PRIMARY KEY,
+			value BLOB NOT NULL
 		);
 	`)
 	return err
