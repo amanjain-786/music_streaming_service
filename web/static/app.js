@@ -74,16 +74,16 @@ const DEFAULT_VIDEO_WIDTH = 760;
 const AUDIO_PLAYER_WIDTH = 880;
 
 const state = {
-  currentFile: "", // relative path of the loaded song ("" = nothing yet)
+  currentId: "", // song ID of the loaded song, as a string ("" = nothing yet)
   activeMedia: dom.audio, // whichever of <audio>/<video> is in use
   scrubbing: false, // true while dragging the seek bar
   countArmed: false, // true until the play count for this song is sent
   videoWidth: loadSavedVideoWidth(),
-  queue: [], // upcoming songs: [{ file, title }, ...]
+  queue: [], // upcoming songs: [{ id, title }, ...]
   openDrawer: null, // "menu" | "queue" | null
-  playlists: [], // [{ id, name, songs: [{ id, file, title }] }] from /playlists
+  playlists: [], // [{ id, name, songs: [{ id, title, kind }] }] from /api/playlists
   expandedPlaylists: new Set(), // playlist ids that are open in the drawer
-  pickerFile: "", // song the "add to playlist" dialog is about
+  pickerId: "", // song the "add to playlist" dialog is about
   pickerButton: null, // the ♪+ button that opened it (for the ✓ flash)
 };
 
@@ -97,12 +97,36 @@ function loadSavedVideoWidth() {
 /* ---------------------------------------------------------------------
    3. HELPERS
    --------------------------------------------------------------------- */
-function isVideoFile(file) {
-  return /\.(mp4|m4v|mov|webm|mkv|avi|wmv|flv|3gp)$/i.test(file || "");
+/*
+  Songs are identified only by their catalog ID (a number, kept as a string
+  here because that's what data-song-id attributes hold). The server turns an
+  ID into a file; the page never sees or sends a file path.
+
+  library: id -> { title, kind } for every song on the page, built once from
+  the rows so code that only has an ID (queue, URL, playlists) can look up
+  the title and whether it is a video.
+*/
+const library = new Map();
+
+function buildLibraryIndex() {
+  dom.allSongs.querySelectorAll(".track").forEach((row) => {
+    library.set(row.dataset.songId, {
+      title: row.dataset.title,
+      kind: row.dataset.kind,
+    });
+  });
 }
 
-function mediaFor(file) {
-  return isVideoFile(file) ? dom.video : dom.audio;
+function isVideo(id) {
+  return library.get(String(id))?.kind === "video";
+}
+
+function mediaFor(id) {
+  return isVideo(id) ? dom.video : dom.audio;
+}
+
+function streamUrl(id) {
+  return "/api/songs/" + encodeURIComponent(id) + "/stream";
 }
 
 // "75" -> "1:15"
@@ -113,18 +137,15 @@ function formatTime(value) {
   return minutes + ":" + seconds;
 }
 
-// Find an element that has data-file="<file>", optionally limited by a selector.
-function findByFile(file, selector = "") {
+// Find an element that has data-song-id="<id>", optionally limited by a selector.
+function findById(id, selector = "") {
   return document.querySelector(
-    selector + '[data-file="' + CSS.escape(file) + '"]',
+    selector + '[data-song-id="' + CSS.escape(String(id)) + '"]',
   );
 }
 
-function titleFor(file) {
-  const el = findByFile(file);
-  if (el && el.dataset.title) return el.dataset.title;
-  const name = file.split("/").pop() || file;
-  return name.replace(/\.[^.]+$/, "");
+function titleFor(id) {
+  return library.get(String(id))?.title || "Unknown track";
 }
 
 function firstLetter(text) {
@@ -137,8 +158,8 @@ function firstLetter(text) {
 
 // Adds the thumbnail + round play button to a "Most played" tile.
 function decorateTile(tile) {
-  const file = tile.dataset.file || "";
-  if (!file) return;
+  const id = tile.dataset.songId || "";
+  if (!id) return;
   const title = tile.dataset.title || "";
 
   tile.querySelector(".tile-thumb")?.remove();
@@ -146,12 +167,12 @@ function decorateTile(tile) {
 
   const label = document.createElement("div");
   label.className = "thumb-label";
-  label.textContent = isVideoFile(file) ? "VIDEO" : firstLetter(title);
+  label.textContent = tile.dataset.kind === "video" ? "VIDEO" : firstLetter(title);
 
   const playButton = document.createElement("button");
   playButton.className = "disc play-btn";
   playButton.type = "button";
-  playButton.dataset.file = file;
+  playButton.dataset.songId = id;
   playButton.dataset.title = title;
   playButton.textContent = "▶";
   playButton.setAttribute("aria-label", "Play " + (title || "track"));
@@ -187,7 +208,7 @@ function setLibraryView(view) {
 
     const kind = document.createElement("span");
     kind.className = "track-cover-kind";
-    kind.textContent = isVideoFile(track.dataset.file) ? "Video" : "Audio";
+    kind.textContent = track.dataset.kind === "video" ? "Video" : "Audio";
 
     const cover = document.createElement("span");
     cover.className = "track-cover";
@@ -209,15 +230,15 @@ function filterLibrary() {
     ).toLowerCase();
     const matchesText = term === "" || text.includes(term);
     const matchesType =
-      type === "all" || (type === "video") === isVideoFile(row.dataset.file);
+      type === "all" || type === row.dataset.kind;
     row.hidden = !matchesText || !matchesType;
   });
 }
 
 // Smooth-scroll the "All songs" list to a song and flash it.
-function scrollToSong(file) {
-  if (!file) return;
-  const row = findByFile(file, ".track");
+function scrollToSong(id) {
+  if (!id) return;
+  const row = findById(id, ".track");
   if (!row) return;
 
   if (row.hidden) {
@@ -236,11 +257,11 @@ function scrollToSong(file) {
 
 // Highlight the current song and sync every play/pause icon.
 function syncActive() {
-  const { currentFile, activeMedia } = state;
-  const playing = Boolean(currentFile) && !activeMedia.paused;
+  const { currentId, activeMedia } = state;
+  const playing = Boolean(currentId) && !activeMedia.paused;
 
   document.querySelectorAll(".tile, .track").forEach((el) => {
-    const isCurrent = el.dataset.file === currentFile;
+    const isCurrent = el.dataset.songId === currentId;
     el.classList.toggle("is-active", isCurrent);
 
     const mark = el.querySelector(".play-btn");
@@ -257,20 +278,20 @@ function syncActive() {
 }
 
 // After a play is recorded: +1 on the row, and add/sort the "Most played" tile.
-function bumpCount(file, title) {
+function bumpCount(id, title) {
   const increment = (el) => {
     const count = el?.querySelector(".play-count");
     if (count) count.textContent = String(Number(count.textContent) + 1);
   };
 
-  const row = findByFile(file, ".track");
+  const row = findById(id, ".track");
   increment(row);
 
   dom.mostPlayed.querySelector(".empty")?.remove();
 
-  let tile = findByFile(file, ".tile");
+  let tile = findById(id, ".tile");
   if (!tile) {
-    tile = createTile(file, title, row?.dataset.songId);
+    tile = createTile(id, title, row?.dataset.kind);
     decorateTile(tile);
     dom.mostPlayed.prepend(tile);
   }
@@ -283,12 +304,12 @@ function bumpCount(file, title) {
     .forEach((t) => dom.mostPlayed.appendChild(t));
 }
 
-function createTile(file, title, songId) {
+function createTile(id, title, kind) {
   const tile = document.createElement("article");
   tile.className = "tile";
-  tile.dataset.file = file;
+  tile.dataset.songId = id;
+  tile.dataset.kind = kind || "audio";
   tile.dataset.title = title;
-  if (songId) tile.dataset.songId = songId;
   tile.title = title;
 
   const nameText = document.createElement("span");
@@ -332,18 +353,19 @@ function setVideoWidth(value, save = true) {
     - Same song as now  -> toggle play/pause.
     - Different song    -> stop the old one, load and play the new one.
   options:
-    fromHistory  true when the URL already has ?song= (skips pushState)
+    fromHistory  true when the URL already has ?song=<id> (skips pushState)
     startAt      seconds to jump to once metadata has loaded
     startPaused  load the song but don't start it (used for "resume")
 */
-function playTrack(file, title, options = {}) {
+function playTrack(id, title, options = {}) {
   const { fromHistory = false, startAt = 0, startPaused = false } = options;
-  if (!file) return;
+  if (!id) return;
+  id = String(id);
 
-  const media = mediaFor(file);
-  const displayTitle = title || titleFor(file);
+  const media = mediaFor(id);
+  const displayTitle = title || titleFor(id);
 
-  if (state.currentFile === file && media.src) {
+  if (state.currentId === id && media.src) {
     if (media.paused) media.play().catch(() => {});
     else media.pause();
     syncActive();
@@ -352,13 +374,13 @@ function playTrack(file, title, options = {}) {
 
   stopCurrentMedia();
   state.activeMedia = media;
-  state.currentFile = file;
+  state.currentId = id;
   state.countArmed = true;
 
-  loadSource(media, file, startAt, startPaused);
-  showPlayer(file, displayTitle);
+  loadSource(media, id, startAt, startPaused);
+  showPlayer(id, displayTitle);
   updateMediaSession(displayTitle);
-  if (!fromHistory) pushSongToUrl(file);
+  if (!fromHistory) pushSongToUrl(id);
   renderQueue();
 
   if (startPaused) {
@@ -368,7 +390,7 @@ function playTrack(file, title, options = {}) {
   }
   media
     .play()
-    .then(() => recordPlay(media, file))
+    .then(() => recordPlay(media, id))
     .catch((err) => {
       console.error("Playback error:", err);
       syncActive();
@@ -378,29 +400,32 @@ function playTrack(file, title, options = {}) {
 function stopCurrentMedia() {
   dom.audio.pause();
   dom.video.pause();
-  if (state.currentFile && state.activeMedia.src) savePlaybackProgress();
+  if (state.currentId && state.activeMedia.src) savePlaybackProgress();
   dom.audio.src = "";
   dom.video.src = "";
+  delete dom.audio.dataset.songId;
+  delete dom.video.dataset.songId;
 }
 
-function loadSource(media, file, startAt, startPaused) {
+function loadSource(media, id, startAt, startPaused) {
   if (startPaused) media.preload = "metadata";
   if (startAt > 0) {
     media.addEventListener(
       "loadedmetadata",
       () => {
-        if (state.currentFile !== file || !Number.isFinite(media.duration)) return;
+        if (state.currentId !== id || !Number.isFinite(media.duration)) return;
         media.currentTime = Math.min(startAt, Math.max(0, media.duration - 0.1));
       },
       { once: true },
     );
   }
-  media.src = "/stream?file=" + encodeURIComponent(file);
+  media.dataset.songId = id; // which song this element is loaded with
+  media.src = streamUrl(id);
 }
 
-function showPlayer(file, title) {
+function showPlayer(id, title) {
   dom.player.classList.remove("is-video");
-  if (isVideoFile(file)) {
+  if (isVideo(id)) {
     dom.player.classList.add("is-video");
     setVideoWidth(state.videoWidth, false);
   } else {
@@ -421,27 +446,34 @@ function updateMediaSession(title) {
   });
 }
 
-function pushSongToUrl(file) {
-  const search = "?" + new URLSearchParams({ song: file }).toString();
-  if (location.search !== search) history.pushState({ file }, "", "/" + search);
+function pushSongToUrl(id) {
+  const search = "?" + new URLSearchParams({ song: id }).toString();
+  if (location.search !== search) history.pushState({ id }, "", "/" + search);
+}
+
+// Send a JSON request. Returns the fetch() promise.
+function sendJSON(method, url, body, { keepalive = false } = {}) {
+  return fetch(url, {
+    method,
+    credentials: "same-origin",
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    keepalive, // lets the request finish even while the page is closing
+  });
 }
 
 // Tell the server where we are in the song (also called every 5s while playing).
 function savePlaybackProgress(keepalive = false) {
-  const { currentFile, activeMedia } = state;
-  if (!currentFile || !activeMedia.src || !Number.isFinite(activeMedia.currentTime)) {
+  const { currentId, activeMedia } = state;
+  if (!currentId || !activeMedia.src || !Number.isFinite(activeMedia.currentTime)) {
     return;
   }
-  const request = fetch("/progress", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      file: currentFile,
-      position: String(activeMedia.currentTime),
-    }),
-    keepalive,
-  });
+  const request = sendJSON(
+    "PUT",
+    "/api/playback",
+    { song_id: Number(currentId), position: activeMedia.currentTime },
+    { keepalive },
+  );
   if (keepalive) return;
   request
     .then((response) => {
@@ -451,34 +483,28 @@ function savePlaybackProgress(keepalive = false) {
 }
 
 // Send "this song was played" to the server once per song load.
-function recordPlay(target, expectedFile = state.currentFile) {
+function recordPlay(target, expectedId = state.currentId) {
   if (
     !state.countArmed ||
-    !expectedFile ||
-    expectedFile !== state.currentFile ||
-    !target.src
+    !expectedId ||
+    expectedId !== state.currentId ||
+    !target.src ||
+    target.dataset.songId !== expectedId // the element still holds an older song
   ) {
     return;
   }
-  const srcFile = new URL(target.src, location.origin).searchParams.get("file");
-  if (srcFile !== expectedFile) return;
 
   state.countArmed = false;
-  const file = state.currentFile;
+  const id = state.currentId;
   const title = dom.playerTitle.textContent;
 
-  fetch("/played", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ file, title }),
-  })
+  sendJSON("POST", "/api/plays", { song_id: Number(id) })
     .then(async (response) => {
       if (!response.ok) {
         const details = await response.text();
-        throw new Error(`/played failed (${response.status}): ${details}`);
+        throw new Error(`/api/plays failed (${response.status}): ${details}`);
       }
-      bumpCount(file, title);
+      bumpCount(id, title);
     })
     .catch((err) => console.error("Could not record play:", err));
 }
@@ -486,12 +512,12 @@ function recordPlay(target, expectedFile = state.currentFile) {
 // Previous / next song in the visible library order (-1 or +1).
 function playAdjacentTrack(direction) {
   const tracks = [...dom.allSongs.querySelectorAll(".track")];
-  const currentIndex = tracks.findIndex((t) => t.dataset.file === state.currentFile);
+  const currentIndex = tracks.findIndex((t) => t.dataset.songId === state.currentId);
   if (currentIndex < 0) return;
 
   for (let i = currentIndex + direction; i >= 0 && i < tracks.length; i += direction) {
     if (!tracks[i].hidden) {
-      playTrack(tracks[i].dataset.file, tracks[i].dataset.title);
+      playTrack(tracks[i].dataset.songId, tracks[i].dataset.title);
       return;
     }
   }
@@ -511,15 +537,16 @@ function paintTime() {
    6. QUEUE
    --------------------------------------------------------------------- */
 
-function addToQueue(file, title) {
-  if (!file) return;
-  if (state.queue.some((item) => item.file === file)) return; // no duplicates
+function addToQueue(id, title) {
+  if (!id) return;
+  id = String(id);
+  if (state.queue.some((item) => item.id === id)) return; // no duplicates
 
-  state.queue.push({ file, title: title || titleFor(file) });
+  state.queue.push({ id, title: title || titleFor(id) });
   renderQueue();
 
   // nothing loaded yet -> start playing right away
-  if (!state.currentFile) playFromQueue();
+  if (!state.currentId) playFromQueue();
 }
 
 // Take the first queued song and play it. Returns false if the queue is empty.
@@ -528,13 +555,15 @@ function playFromQueue() {
   renderQueue();
   if (!next) return false;
 
-  // playTrack would pause if it's the same song, so restart it instead
-  if (next.file === state.currentFile) {
+  // playTrack would pause if it's the same song, so restart it instead.
+  // Re-arm the counter so this replay counts as a play too.
+  if (next.id === state.currentId) {
+    state.countArmed = true;
     state.activeMedia.currentTime = 0;
     state.activeMedia.play().catch(() => {});
     return true;
   }
-  playTrack(next.file, next.title);
+  playTrack(next.id, next.title);
   return true;
 }
 
@@ -551,10 +580,10 @@ function handleMediaEnded() {
 
 // Draw the queue panel (and the badge on the floating button).
 function renderQueue() {
-  dom.locateCurrent.disabled = !state.currentFile;
+  dom.locateCurrent.disabled = !state.currentId;
   dom.queueCount.textContent = String(state.queue.length);
-  dom.queueNowTitle.textContent = state.currentFile
-    ? dom.playerTitle.textContent || titleFor(state.currentFile)
+  dom.queueNowTitle.textContent = state.currentId
+    ? dom.playerTitle.textContent || titleFor(state.currentId)
     : "Nothing playing";
 
   dom.queueList.textContent = "";
@@ -606,11 +635,11 @@ function handleQueueListClick(event) {
       break;
     case "play":
       state.queue.splice(index, 1);
-      playTrack(item.file, item.title); // also re-renders the queue
+      playTrack(item.id, item.title); // also re-renders the queue
       break;
     case "locate":
       setDrawer(null); // on phones, close the drawer so the list is visible
-      scrollToSong(item.file);
+      scrollToSong(item.id);
       break;
   }
 }
@@ -640,23 +669,16 @@ function toggleDrawer(name) {
        Every change = call the server, then update/reload the copy, then redraw.
    --------------------------------------------------------------------- */
 
-// Small fetch wrapper: GET when there are no params, POST (form-encoded) otherwise.
-async function api(url, params) {
-  const response = await fetch(url, {
-    method: params ? "POST" : "GET",
-    credentials: "same-origin",
-    headers: params
-      ? { "Content-Type": "application/x-www-form-urlencoded" }
-      : undefined,
-    body: params ? new URLSearchParams(params) : undefined,
-  });
+// JSON API call: throws on an error status, returns the parsed body (or null for 204).
+async function api(method, url, body) {
+  const response = await sendJSON(method, url, body);
   if (!response.ok) throw new Error((await response.text()) || response.status);
   return response.status === 204 ? null : response.json();
 }
 
 async function loadPlaylists() {
   try {
-    state.playlists = await api("/playlists");
+    state.playlists = await api("GET", "/api/playlists");
   } catch (err) {
     console.error("Could not load playlists:", err);
   }
@@ -664,33 +686,33 @@ async function loadPlaylists() {
 }
 
 async function createPlaylist(name) {
-  const playlist = await api("/playlists/create", { name });
+  const playlist = await api("POST", "/api/playlists", { name });
   state.playlists.push(playlist);
   renderPlaylists();
   return playlist;
 }
 
 async function deletePlaylist(id) {
-  await api("/playlists/delete", { playlist_id: id });
+  await api("DELETE", "/api/playlists/" + id);
   state.playlists = state.playlists.filter((p) => p.id !== id);
   state.expandedPlaylists.delete(id);
   renderPlaylists();
 }
 
-async function addSongToPlaylist(playlistId, file) {
-  await api("/playlists/add", { playlist_id: playlistId, file });
+async function addSongToPlaylist(playlistId, songId) {
+  await api("POST", "/api/playlists/" + playlistId + "/songs", { song_id: Number(songId) });
   await loadPlaylists();
 }
 
 async function removeSongFromPlaylist(playlistId, songId) {
-  await api("/playlists/remove", { playlist_id: playlistId, song_id: songId });
+  await api("DELETE", "/api/playlists/" + playlistId + "/songs/" + songId);
   await loadPlaylists();
 }
 
 // Play a list of songs: the first starts now, the rest become the queue.
 function playSongs(songs) {
   if (songs.length === 0) return;
-  state.queue = songs.map(({ file, title }) => ({ file, title }));
+  state.queue = songs.map(({ id, title }) => ({ id: String(id), title }));
   playFromQueue();
 }
 
@@ -804,8 +826,8 @@ async function handlePlaylistListClick(event) {
 }
 
 // ---- "Add to playlist" dialog (opened by the ♪+ button on a song row) ----
-function openPlaylistPicker(file, sourceButton) {
-  state.pickerFile = file;
+function openPlaylistPicker(id, sourceButton) {
+  state.pickerId = String(id);
   state.pickerButton = sourceButton;
   dom.pickerNewName.value = "";
   renderPicker();
@@ -821,7 +843,7 @@ function renderPicker() {
     return;
   }
   state.playlists.forEach((playlist) => {
-    const already = playlist.songs.some((song) => song.file === state.pickerFile);
+    const already = playlist.songs.some((song) => String(song.id) === state.pickerId);
     const btn = makeButton(
       "picker-item",
       playlist.name + (already ? "  ✓" : ""),
@@ -837,7 +859,7 @@ function renderPicker() {
 
 async function addPickedSong(playlistId) {
   try {
-    await addSongToPlaylist(playlistId, state.pickerFile);
+    await addSongToPlaylist(playlistId, state.pickerId);
     dom.playlistPicker.close();
     if (state.pickerButton) flashButton(state.pickerButton);
   } catch (err) {
@@ -903,22 +925,22 @@ document.body.addEventListener("click", (event) => {
   const playlistBtn = event.target.closest(".playlist-btn");
   if (playlistBtn) {
     const source = playlistBtn.closest(".track");
-    if (source?.dataset.file) openPlaylistPicker(source.dataset.file, playlistBtn);
+    if (source?.dataset.songId) openPlaylistPicker(source.dataset.songId, playlistBtn);
     return;
   }
 
   const queueBtn = event.target.closest(".queue-btn");
   if (queueBtn) {
     const source = queueBtn.closest(".track, .tile");
-    if (source?.dataset.file) {
-      addToQueue(source.dataset.file, source.dataset.title);
+    if (source?.dataset.songId) {
+      addToQueue(source.dataset.songId, source.dataset.title);
       flashButton(queueBtn);
     }
     return; // don't fall through to "play this song"
   }
 
   const source = event.target.closest(".track, .tile");
-  if (source?.dataset.file) playTrack(source.dataset.file, source.dataset.title);
+  if (source?.dataset.songId) playTrack(source.dataset.songId, source.dataset.title);
 });
 
 document.addEventListener("keydown", (event) => {
@@ -945,7 +967,7 @@ dom.playPause.addEventListener("click", () => {
 });
 dom.previousTrack.addEventListener("click", () => playAdjacentTrack(-1));
 dom.nextTrack.addEventListener("click", playNextTrack);
-dom.locateCurrent.addEventListener("click", () => scrollToSong(state.currentFile));
+dom.locateCurrent.addEventListener("click", () => scrollToSong(state.currentId));
 
 dom.volume.addEventListener("input", () => {
   dom.audio.volume = Number(dom.volume.value);
@@ -997,7 +1019,7 @@ dom.gridView.addEventListener("click", () => setLibraryView("grid"));
 dom.queueList.addEventListener("click", handleQueueListClick);
 dom.queueNowTitle.addEventListener("click", () => {
   setDrawer(null);
-  scrollToSong(state.currentFile);
+  scrollToSong(state.currentId);
 });
 dom.clearQueue.addEventListener("click", () => {
   state.queue.length = 0;
@@ -1026,7 +1048,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("popstate", () => {
   const song = new URLSearchParams(location.search).get("song");
-  if (!song) {
+  if (!song || !library.has(song)) {
     dom.audio.pause();
     dom.video.pause();
     syncActive();
@@ -1038,20 +1060,28 @@ window.addEventListener("popstate", () => {
 /* ---------------------------------------------------------------------
    9. START
    --------------------------------------------------------------------- */
+buildLibraryIndex();
 setVideoWidth(state.videoWidth, false);
 decorateAllTiles();
 renderQueue();
 initPlaylists();
 
+// What to load when the page opens:
+//  - The URL names the same song as the saved resume point: this is a reload
+//    (playing a song always puts ?song=<id> in the URL), so resume it where
+//    it was, paused.
+//  - The URL names a different song: someone opened a link to that song, so
+//    play it from the start. Unknown IDs are ignored.
+//  - No song in the URL: resume the saved song, paused.
 const songFromUrl = new URLSearchParams(location.search).get("song");
-if (dom.savedPlaybackState) {
-  // resume where the user left off, but paused
-  const { file, title, position } = dom.savedPlaybackState.dataset;
-  playTrack(file, title, {
+const resume = dom.savedPlaybackState?.dataset; // { songId, title, position }
+
+if (songFromUrl && library.has(songFromUrl) && songFromUrl !== resume?.songId) {
+  playTrack(songFromUrl, titleFor(songFromUrl), { fromHistory: true });
+} else if (resume) {
+  playTrack(resume.songId, resume.title, {
     fromHistory: true,
-    startAt: Number(position),
+    startAt: Number(resume.position),
     startPaused: true,
   });
-} else if (songFromUrl) {
-  playTrack(songFromUrl, titleFor(songFromUrl), { fromHistory: true });
 }

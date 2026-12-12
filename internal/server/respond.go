@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"mime"
 	"net/http"
 	"strconv"
 
@@ -20,6 +21,47 @@ func (s *Server) writeJSON(w http.ResponseWriter, status int, value any) {
 	w.WriteHeader(status)
 	w.Write(append(body, '\n'))
 }
+
+// readJSON decodes a small JSON request body into dst. It answers the
+// request itself (400 or 415) and returns false when the body is unusable.
+//
+// Requiring Content-Type: application/json is a cheap CSRF defence on top of
+// the SameSite cookie: an HTML form on another site can only send form
+// encodings, and a cross-site fetch() with a JSON content type is blocked by
+// the browser unless the server allows it with CORS (we don't).
+func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaType != "application/json" {
+		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields() // a typo in a field name is an error, not silently ignored
+	if err := decoder.Decode(dst); err != nil {
+		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
+		return false
+	}
+	if decoder.More() {
+		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+// pathID reads a positive integer from a URL wildcard such as {id} in
+// "/api/songs/{id}/stream". It answers 400 itself when the value is not one.
+func pathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue(name), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "Invalid "+name, http.StatusBadRequest)
+		return 0, false
+	}
+	return id, true
+}
+
+// validID reports whether a JSON-supplied ID is usable.
+func validID(id int64) bool { return id > 0 }
 
 // render executes a template into a buffer first, so a template error
 // becomes a clean 500 instead of a half-written page.
@@ -50,20 +92,4 @@ func requireUser(w http.ResponseWriter, r *http.Request) (string, bool) {
 		http.Error(w, "Authentication required", http.StatusUnauthorized)
 	}
 	return username, ok
-}
-
-// parseForm reads a form body of at most maxFormBytes.
-func parseForm(w http.ResponseWriter, r *http.Request) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Bad form", http.StatusBadRequest)
-		return false
-	}
-	return true
-}
-
-// formID reads a positive integer ID from a parsed form.
-func formID(r *http.Request, key string) (int64, bool) {
-	id, err := strconv.ParseInt(r.Form.Get(key), 10, 64)
-	return id, err == nil && id > 0
 }

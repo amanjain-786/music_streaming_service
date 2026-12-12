@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"path/filepath"
 
 	"musicstream/internal/catalog"
 )
@@ -17,16 +16,23 @@ func (s *Store) AvailableSongs(ctx context.Context) ([]catalog.Media, error) {
 	return catalog.ListAvailable(ctx, s.db)
 }
 
-// SongIDForPath returns the song stored at an absolute file path, if that
-// location is currently available.
-func (s *Store) SongIDForPath(ctx context.Context, fullPath string) (int64, error) {
-	var songID int64
+// SongFile returns the absolute path of a file holding the song. When the
+// same content exists in several places, the oldest catalog location wins,
+// so the answer is stable. ErrNotFound means the ID is unknown or none of its
+// files were present at the last scan.
+//
+// This is the only way the server turns a client's request into a path on
+// disk: the client names a song ID, and the path comes from our own database.
+func (s *Store) SongFile(ctx context.Context, songID int64) (string, error) {
+	var path string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT song_id FROM media_locations
-		WHERE file_path = ? AND is_available = 1
-	`, filepath.Clean(fullPath)).Scan(&songID)
+		SELECT file_path FROM media_locations
+		WHERE song_id = ? AND is_available = 1
+		ORDER BY id
+		LIMIT 1
+	`, songID).Scan(&path)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNotFound
+		return "", ErrNotFound
 	}
-	return songID, err
+	return path, err
 }

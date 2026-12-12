@@ -3,12 +3,10 @@ package server
 import (
 	"context"
 	"fmt"
-	"math"
 	"net/http"
-	"os"
+	"path"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -16,11 +14,13 @@ import (
 )
 
 // Song is one row of the library as the page template sees it.
+// The page refers to songs only by ID; Folder is shown to the user but never
+// sent back to the server.
 type Song struct {
 	ID              int64
 	Title           string
 	Initial         string
-	RelPath         string
+	Kind            string // "audio" or "video"
 	Folder          string
 	PlayCount       int // plays by the current user
 	GlobalPlayCount int // plays by everyone
@@ -32,7 +32,6 @@ type Song struct {
 // PlaybackState is the "resume where you left off" data for the page.
 type PlaybackState struct {
 	SongID        int64
-	RelPath       string
 	Title         string
 	Position      float64
 	PositionLabel string
@@ -78,22 +77,42 @@ func (s *Server) librarySongs(ctx context.Context) ([]Song, error) {
 	}
 	songs := make([]Song, 0, len(media))
 	for _, item := range media {
-		rel := s.mediaRelPath(item.RootPath, item.RelativePath)
-		folder := filepath.ToSlash(filepath.Dir(rel))
-		if folder == "." {
-			folder = ""
-		}
 		songs = append(songs, Song{
 			ID:         item.ID,
 			Title:      item.Title,
 			Initial:    initial(item.Title),
-			RelPath:    rel,
-			Folder:     folder,
+			Kind:       mediaKind(item.RelativePath),
+			Folder:     s.displayFolder(item.RootPath, item.RelativePath),
 			Added:      item.ModifiedAt,
 			AddedLabel: item.ModifiedAt.Format("02 Jan 2006"),
 		})
 	}
 	return songs, nil
+}
+
+func mediaKind(filename string) string {
+	if catalog.IsVideoFile(filename) {
+		return "video"
+	}
+	return "audio"
+}
+
+// displayFolder is the folder shown under a song's title, e.g.
+// "gaane/sent_to_phone". With several media roots it starts with the root's
+// folder name so you can tell them apart. It is display text only.
+func (s *Server) displayFolder(root, relativePath string) string {
+	dir := path.Dir(filepath.ToSlash(relativePath))
+	if dir == "." {
+		dir = ""
+	}
+	if len(s.mediaRoots) <= 1 {
+		return dir
+	}
+	rootName := filepath.Base(filepath.Clean(root))
+	if dir == "" {
+		return rootName
+	}
+	return rootName + "/" + dir
 }
 
 // attachPlays fills in play counts. Two small queries plus map lookups are
@@ -142,7 +161,6 @@ func (s *Server) resumeState(ctx context.Context, username string) (*PlaybackSta
 	}
 	return &PlaybackState{
 		SongID:        state.SongID,
-		RelPath:       s.mediaRelPath(state.RootPath, state.RelativePath),
 		Title:         state.Title,
 		Position:      state.Position,
 		PositionLabel: formatPosition(state.Position),
@@ -161,83 +179,4 @@ func initial(title string) string {
 func formatPosition(position float64) string {
 	seconds := int(position)
 	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
-}
-
-// ---------------------------------------------------------------- media
-
-// handleStream sends a media file. http.ServeContent handles Range requests,
-// which is what lets the browser seek without downloading the whole file.
-func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
-	full, err := s.safeMediaPath(r.URL.Query().Get("file"))
-	if err != nil {
-		http.Error(w, "Media file not found", http.StatusNotFound)
-		return
-	}
-	file, err := os.Open(full)
-	if err != nil {
-		http.Error(w, "Media file not found", http.StatusNotFound)
-		return
-	}
-	defer file.Close()
-	stat, err := file.Stat()
-	if err != nil {
-		http.Error(w, "Media file not found", http.StatusNotFound)
-		return
-	}
-	w.Header().Set("Content-Type", catalog.ContentType(full))
-	http.ServeContent(w, r, stat.Name(), stat.ModTime(), file)
-}
-
-// songForForm resolves the form's "file" field to a catalog song ID.
-func (s *Server) songForForm(w http.ResponseWriter, r *http.Request) (int64, bool) {
-	fullPath, err := s.safeMediaPath(r.Form.Get("file"))
-	if err != nil {
-		http.Error(w, "Media file not found", http.StatusNotFound)
-		return 0, false
-	}
-	songID, err := s.store.SongIDForPath(r.Context(), fullPath)
-	if err != nil {
-		http.Error(w, "Song is not in the catalog", http.StatusNotFound)
-		return 0, false
-	}
-	return songID, true
-}
-
-// handlePlayed adds one play for the current user.
-func (s *Server) handlePlayed(w http.ResponseWriter, r *http.Request) {
-	username, ok := requireUser(w, r)
-	if !ok || !parseForm(w, r) {
-		return
-	}
-	songID, ok := s.songForForm(w, r)
-	if !ok {
-		return
-	}
-	if err := s.store.RecordPlay(r.Context(), username, songID); err != nil {
-		s.serverError(w, "Could not record play", err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// handleProgress saves where the user is in the current song.
-func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
-	username, ok := requireUser(w, r)
-	if !ok || !parseForm(w, r) {
-		return
-	}
-	position, err := strconv.ParseFloat(r.Form.Get("position"), 64)
-	if err != nil || math.IsNaN(position) || math.IsInf(position, 0) || position < 0 || position > 7*24*60*60 {
-		http.Error(w, "Invalid playback position", http.StatusBadRequest)
-		return
-	}
-	songID, ok := s.songForForm(w, r)
-	if !ok {
-		return
-	}
-	if err := s.store.SavePlaybackPosition(r.Context(), username, songID, position); err != nil {
-		s.serverError(w, "Could not save playback position", err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }

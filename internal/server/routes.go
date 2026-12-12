@@ -10,9 +10,10 @@ import (
 // Handler returns the complete HTTP handler: every route, wrapped in the
 // authentication middleware.
 //
-// Patterns use Go 1.22+ routing: "POST /played" only matches POST, and the
+// Patterns use Go 1.22+ routing: "POST /api/plays" only matches POST, and the
 // mux answers any other method with 405 Method Not Allowed by itself.
-// "/{$}" matches exactly "/" and nothing below it.
+// "{id}" is a path wildcard read with r.PathValue("id"), and "/{$}" matches
+// exactly "/" and nothing below it.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
@@ -25,18 +26,18 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /static/", s.staticHandler())
 
 	// media and playback
-	mux.HandleFunc("GET /stream", s.handleStream)
-	mux.HandleFunc("POST /played", s.handlePlayed)
-	mux.HandleFunc("POST /progress", s.handleProgress)
+	mux.HandleFunc("GET /api/songs/{id}/stream", s.handleStream)
+	mux.HandleFunc("POST /api/plays", s.handleRecordPlay)
+	mux.HandleFunc("PUT /api/playback", s.handleSavePlayback)
 
 	// playlists
-	mux.HandleFunc("GET /playlists", s.handleListPlaylists)
-	mux.HandleFunc("POST /playlists/create", s.handleCreatePlaylist)
-	mux.HandleFunc("POST /playlists/delete", s.handleDeletePlaylist)
-	mux.HandleFunc("POST /playlists/add", s.handleAddToPlaylist)
-	mux.HandleFunc("POST /playlists/remove", s.handleRemoveFromPlaylist)
+	mux.HandleFunc("GET /api/playlists", s.handleListPlaylists)
+	mux.HandleFunc("POST /api/playlists", s.handleCreatePlaylist)
+	mux.HandleFunc("DELETE /api/playlists/{id}", s.handleDeletePlaylist)
+	mux.HandleFunc("POST /api/playlists/{id}/songs", s.handleAddToPlaylist)
+	mux.HandleFunc("DELETE /api/playlists/{id}/songs/{songId}", s.handleRemoveFromPlaylist)
 
-	return auth.Middleware(s.sessions, isPublicPath, mux)
+	return auth.Middleware(s.sessions, isPublicPath, s.notFoundPage(mux))
 }
 
 // isPublicPath lists what can be fetched without logging in.

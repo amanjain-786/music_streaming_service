@@ -44,7 +44,7 @@
         {{if .Resume}}
         <div
           id="savedPlaybackState"
-          data-file="{{.Resume.RelPath}}"
+          data-song-id="{{.Resume.SongID}}"
           data-title="{{.Resume.Title}}"
           data-position="{{printf "%.3f" .Resume.Position}}"
           hidden
@@ -58,7 +58,7 @@
             <article
               class="tile"
               data-song-id="{{.ID}}"
-              data-file="{{.RelPath}}"
+              data-kind="{{.Kind}}"
               data-title="{{.Title}}"
               title="{{.Title}}"
             >
@@ -114,7 +114,7 @@
               class="track"
               type="button"
               data-song-id="{{.ID}}"
-              data-file="{{.RelPath}}"
+              data-kind="{{.Kind}}"
               data-title="{{.Title}}"
               data-folder="{{.Folder}}"
               title="{{.Title}}"
