@@ -131,6 +131,18 @@ Play counts and resume positions are keyed by stable song ID: `song_play_counts`
 
 Each user's queue ("up next") is saved on the server, so it survives a reload and shows up on their other devices; switching back to a tab picks up changes made elsewhere. The page saves the whole list (`PUT /api/queue`) shortly after each change. **Save** in the queue panel turns the playing song plus the queue into a new playlist with the name you give it.
 
+## Playing
+
+- A play counts after **15 seconds of listening** (or the whole song, if it's shorter). Seeking ahead doesn't count as listening.
+- **Recently played** at the top shows your last 10 songs. **Most played** is an automatic playlist at the top of the playlist menu: your top 25 songs by play count.
+- **Sort** the library by newest first or by name (A–Z, Z–A). Search, filter and sort also decide what Next and Previous play.
+- **Shuffle** plays every visible song once in random order; Previous goes back through what shuffle played. **Repeat** cycles off → all → one. Both are remembered per device.
+- A song that won't load is skipped with a message; after 3 failures in a row playback stops.
+- A **visualizer** draws faint waves behind the player bar that move with the song (audio only; it can be turned off in the menu and follows the OS "reduce motion" setting).
+- **Keyboard:** Space/K play-pause, ←/→ seek 5 s (Shift: 30 s), N/P next/previous, ↑/↓ volume, M mute, S shuffle, R repeat, / search, Q queue, ? the full list.
+
+Ideas for later are in `FUTURE_IDEAS.md`.
+
 ## Low-data mode
 
 **Data saver** in the menu holds songs at 64 kbps (about 0.5 MB a minute). It's a per-device setting, kept in the browser, and turns on by itself when the browser reports a "save data" preference or a 2G connection. Without it, hls.js picks the quality from the measured connection speed. A badge next to the title shows the current quality, and the menu shows how much has been streamed this session. The player buffers 30 s ahead (15 s with data saver).

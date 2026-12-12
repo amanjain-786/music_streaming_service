@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"musicstream/internal/auth"
 	"musicstream/internal/catalog"
@@ -85,7 +86,7 @@ func newTestApp(t *testing.T) *testApp {
 		ids[name] = u.ID
 	}
 	hlsDir := filepath.Join(base, "hls")
-	srv, err := New(st, svc, Config{MediaRoots: []string{root}, HLSDir: hlsDir}, logger)
+	srv, err := New(st, svc, Config{HLSDir: hlsDir}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -971,5 +972,51 @@ func TestStaticFilesAreHashedAndCached(t *testing.T) {
 	}
 	if rec := app.get(nil, "/favicon.svg", nil); rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/svg+xml" {
 		t.Fatalf("favicon: %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
+
+func TestRecentlyPlayedIsNewestFirstAndCapped(t *testing.T) {
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	var songs []Song
+	for i := 0; i < 14; i++ {
+		song := Song{ID: int64(i + 1)}
+		if i%7 != 0 { // songs 1 and 8 were never played
+			song.PlayCount = 20 - i // play counts don't matter here, only time
+			song.LastPlayed = base.Add(time.Duration(i) * time.Hour)
+		}
+		songs = append(songs, song)
+	}
+	recent := recentlyPlayed(songs, recentLimit)
+	var got []int64
+	for _, song := range recent {
+		got = append(got, song.ID)
+	}
+	want := []int64{14, 13, 12, 11, 10, 9, 7, 6, 5, 4} // newest first, 10 at most, unplayed left out
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("recently played = %v, want %v", got, want)
+	}
+}
+
+func TestPageShowsRecentlyPlayed(t *testing.T) {
+	app := newTestApp(t)
+	alice := app.mustLogin("alice")
+	if page := app.do(alice, "GET", "/", nil).Body.String(); !strings.Contains(page, "Songs you play will show up here.") {
+		t.Fatal("a new user should see the empty recently-played message")
+	}
+	if rec := app.do(alice, "POST", "/api/plays", map[string]any{"song_id": app.songID}); rec.Code != http.StatusNoContent {
+		t.Fatalf("record play: %d", rec.Code)
+	}
+	page := app.do(alice, "GET", "/", nil).Body.String()
+	start := strings.Index(page, `id="recentPlayed"`)
+	if start < 0 {
+		t.Fatal("no recently played strip")
+	}
+	strip := page[start : start+strings.Index(page[start:], "</section>")]
+	if !strings.Contains(strip, fmt.Sprintf(`data-song-id="%d"`, app.songID)) || strings.Contains(strip, `data-played-at="0"`) {
+		t.Fatalf("played song missing from the strip, or without a time:\n%s", strip)
+	}
+	// Another user's history is separate.
+	if page := app.do(app.mustLogin("bob"), "GET", "/", nil).Body.String(); !strings.Contains(page, "Songs you play will show up here.") {
+		t.Fatal("bob sees alice's recently played songs")
 	}
 }

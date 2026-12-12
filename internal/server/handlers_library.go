@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"path"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -15,17 +13,15 @@ import (
 )
 
 // Song is one row of the library as the page template sees it.
-// The page refers to songs only by ID; Folder is shown to the user but never
-// sent back to the server.
+// The page refers to songs only by ID; file paths and folders never reach it.
 type Song struct {
 	ID              int64
 	Title           string
 	Initial         string
 	Kind            string // "audio" or "video"
 	Stream          string // "hls" (encrypted chunks) or "file" (one file, expiring link)
-	Folder          string
-	PlayCount       int // plays by the current user
-	GlobalPlayCount int // plays by everyone
+	PlayCount       int    // plays by the current user
+	GlobalPlayCount int    // plays by everyone
 	Added           time.Time
 	AddedLabel      string
 	LastPlayed      time.Time
@@ -40,10 +36,10 @@ type PlaybackState struct {
 }
 
 type indexPage struct {
-	Me         auth.Identity
-	Songs      []Song
-	MostPlayed []Song
-	Resume     *PlaybackState
+	Me     auth.Identity
+	Songs  []Song
+	Recent []Song // "Recently played" strip; "Most played" is built in the browser
+	Resume *PlaybackState
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -68,10 +64,10 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.render(w, http.StatusOK, "index.html", indexPage{
-		Me:         me,
-		Songs:      songs,
-		MostPlayed: mostPlayed(songs, 10),
-		Resume:     resume,
+		Me:     me,
+		Songs:  songs,
+		Recent: recentlyPlayed(songs, recentLimit),
+		Resume: resume,
 	})
 }
 
@@ -97,7 +93,6 @@ func (s *Server) librarySongs(ctx context.Context) ([]Song, error) {
 			Initial:    initial(item.Title),
 			Kind:       kind,
 			Stream:     stream,
-			Folder:     s.displayFolder(item.RootPath, item.RelativePath),
 			Added:      item.ModifiedAt,
 			AddedLabel: item.ModifiedAt.Format("02 Jan 2006"),
 		})
@@ -110,24 +105,6 @@ func mediaKind(filename string) string {
 		return "video"
 	}
 	return "audio"
-}
-
-// displayFolder is the folder shown under a song's title, e.g.
-// "gaane/sent_to_phone". With several media roots it starts with the root's
-// folder name so you can tell them apart. It is display text only.
-func (s *Server) displayFolder(root, relativePath string) string {
-	dir := path.Dir(filepath.ToSlash(relativePath))
-	if dir == "." {
-		dir = ""
-	}
-	if len(s.mediaRoots) <= 1 {
-		return dir
-	}
-	rootName := filepath.Base(filepath.Clean(root))
-	if dir == "" {
-		return rootName
-	}
-	return rootName + "/" + dir
 }
 
 // attachPlays fills in play counts. Two small queries plus map lookups are
@@ -151,22 +128,31 @@ func (s *Server) attachPlays(ctx context.Context, songs []Song, username string)
 	return nil
 }
 
-// mostPlayed returns up to limit songs the user has played, most plays
-// first; ties go to the most recently played.
-func mostPlayed(songs []Song, limit int) []Song {
+// recentLimit is how many songs the "Recently played" strip shows.
+const recentLimit = 10
+
+// recentlyPlayed returns up to limit songs the user has played, the most
+// recently played first.
+func recentlyPlayed(songs []Song, limit int) []Song {
 	var out []Song
 	for _, song := range songs {
 		if song.PlayCount > 0 {
 			out = append(out, song)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].PlayCount == out[j].PlayCount {
-			return out[i].LastPlayed.After(out[j].LastPlayed)
-		}
-		return out[i].PlayCount > out[j].PlayCount
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].LastPlayed.After(out[j].LastPlayed)
 	})
 	return out[:min(len(out), limit)]
+}
+
+// PlayedAt is the last play as Unix milliseconds for the page's scripts
+// (JavaScript's Date uses milliseconds), or 0 if never played.
+func (s Song) PlayedAt() int64 {
+	if s.LastPlayed.IsZero() {
+		return 0
+	}
+	return s.LastPlayed.UnixMilli()
 }
 
 func (s *Server) resumeState(ctx context.Context, username string) (*PlaybackState, error) {

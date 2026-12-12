@@ -30,8 +30,7 @@ const (
 
 // Config is what the server needs from the config file.
 type Config struct {
-	MediaRoots []string
-	HLSDir     string // where the transcode command wrote encrypted chunks
+	HLSDir string // where the transcode command wrote encrypted chunks
 }
 
 // Server holds everything the handlers share.
@@ -41,7 +40,6 @@ type Server struct {
 	loginLimiter *auth.RateLimiter
 	keyLimiter   *auth.RateLimiter
 	media        *auth.MediaSigner // signs the expiring ?t= tokens on media URLs
-	mediaRoots   []string
 	hlsDir       string
 	templates    *template.Template
 	assets       assets // static files, hashed and pre-compressed
@@ -76,7 +74,6 @@ func New(st *store.Store, authService *auth.Service, cfg Config, logger *slog.Lo
 		loginLimiter: auth.NewRateLimiter(loginRateLimit, loginRateWindow),
 		keyLimiter:   auth.NewRateLimiter(keyRateLimit, keyRateWindow),
 		media:        auth.NewMediaSigner(mediaSecret),
-		mediaRoots:   cfg.MediaRoots,
 		hlsDir:       cfg.HLSDir,
 		templates:    templates,
 		assets:       files,

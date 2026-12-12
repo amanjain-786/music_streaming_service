@@ -19,6 +19,7 @@
   --z-fab: 6;
   --z-backdrop: 20;
   --z-drawer: 30;
+  --z-toast: 40;
 }
 * {
   box-sizing: border-box;
@@ -1010,7 +1011,7 @@ video {
     width: 100%;
     flex-wrap: wrap;
   }
-  .library-tools .search:not(.media-filter) {
+  .library-tools .search:not(.media-filter):not(.sort-songs) {
     flex: 1 1 140px;
     min-width: 140px;
   }
@@ -1039,14 +1040,6 @@ video {
 .queue-save input {
   flex: 1;
   min-width: 0;
-}
-.queue-save-note {
-  margin: -4px 0 12px;
-  font-size: 0.8rem;
-  color: var(--accent);
-}
-.queue-save-note.is-error {
-  color: #fca5a5;
 }
 
 /* ---- Data saver switch (menu) and quality badge (player) ---- */
@@ -1123,4 +1116,186 @@ video {
 .quality.is-saver {
   color: var(--accent);
   border-color: var(--accent);
+}
+
+/* ---- Phase 6: sort, shuffle/repeat, auto playlist, shortcuts, toasts ---- */
+.sort-songs {
+  width: 132px;
+  flex: 0 0 132px;
+}
+.mode-btn {
+  position: relative;
+  color: var(--muted);
+}
+.mode-btn.is-on {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.repeat-one {
+  display: none;
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--bg);
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+.mode-btn[data-mode="one"] .repeat-one {
+  display: block;
+}
+.pl-auto {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 0.66rem;
+}
+.pl-item.is-auto {
+  border-bottom: 1px dashed var(--line);
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+}
+.pl-plays {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.72rem;
+  padding-right: 6px;
+}
+.link-btn {
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.shortcut-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 14px;
+  margin: 12px 0 0;
+  font-size: 0.86rem;
+}
+.shortcut-list dt {
+  white-space: nowrap;
+  color: var(--muted);
+}
+.shortcut-list dd {
+  margin: 0;
+}
+kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.5;
+  text-align: center;
+}
+.toasts {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  gap: 8px;
+  width: min(440px, calc(100% - 24px));
+  z-index: var(--z-toast);
+  pointer-events: none; /* the empty area doesn't block clicks */
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 10px 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  background: rgba(18, 26, 43, 0.96);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+  font-size: 0.88rem;
+  pointer-events: auto;
+  animation: toast-in 0.18s ease-out;
+  transition: opacity 0.2s, transform 0.2s;
+}
+.toast.is-error {
+  border-left-color: #f87171;
+}
+.toast.is-leaving {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+.toast-text {
+  flex: 1;
+  min-width: 0;
+}
+.toast-action,
+.toast-close {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+.toast-close {
+  color: var(--muted);
+  font-weight: 400;
+}
+.toast-action:hover,
+.toast-close:hover {
+  background: var(--surface-2);
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
+    transition: none;
+  }
+}
+@media (max-width: 560px) {
+  .quality {
+    display: none; /* room for the shuffle and repeat buttons */
+  }
+}
+
+/* ---- Visualizer: soft waves behind the player controls ---- */
+.player {
+  overflow: hidden; /* clip the waves to the rounded corners */
+}
+.visualizer {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none; /* clicks go to the controls on top */
+  z-index: 0;
+}
+.player > :not(.visualizer) {
+  position: relative;
+  z-index: 1; /* controls above the waves */
+}
+.player.is-video .visualizer {
+  display: none;
+}
+.visualizer-setting {
+  margin-top: 12px;
 }

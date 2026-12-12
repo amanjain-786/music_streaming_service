@@ -5,9 +5,13 @@
      3. HELPERS  small pure functions
      4. LIBRARY  tiles, song rows, search/filter, list/grid view
      5. PLAYER   play a track, progress saving, play counts
+     5b. NEXT    shuffle, repeat, what plays after this song
+     5c. WAVES   the audio visualizer
      6. QUEUE    add / play next / render the queue panel
      7. DRAWERS  hamburger menu + queue drawer on small screens
+     7c. TOASTS  short messages instead of alert()
      8. EVENTS   all addEventListener calls in one place
+     8a. KEYS    keyboard shortcuts
      8b. SESSION  token refresh, account status, signed-out handling
      9. START    what runs on page load
    ===================================================================== */
@@ -25,6 +29,8 @@ const dom = {
   player: $("player"),
   playerTitle: $("playerTitle"),
   playPause: $("playPause"),
+  shuffle: $("shuffle"),
+  repeat: $("repeat"),
   previousTrack: $("previousTrack"),
   nextTrack: $("nextTrack"),
   locateCurrent: $("locateCurrent"),
@@ -36,8 +42,9 @@ const dom = {
   videoSizeValue: $("videoSizeValue"),
   // library
   allSongs: $("allSongs"),
-  mostPlayed: $("mostPlayed"),
+  recentPlayed: $("recentPlayed"),
   search: $("search"),
+  sortSongs: $("sortSongs"),
   mediaFilter: $("mediaFilter"),
   listView: $("listView"),
   gridView: $("gridView"),
@@ -53,10 +60,11 @@ const dom = {
   dataSaver: $("dataSaver"),
   dataUsed: $("dataUsed"),
   quality: $("quality"),
+  visualizer: $("visualizer"),
+  visualizerToggle: $("visualizerToggle"),
   saveQueueForm: $("saveQueueForm"),
   saveQueueName: $("saveQueueName"),
   cancelSaveQueue: $("cancelSaveQueue"),
-  saveQueueNote: $("saveQueueNote"),
   closeQueue: $("closeQueue"),
   // drawers
   menuDrawer: $("menuDrawer"),
@@ -72,6 +80,11 @@ const dom = {
   pickerNewForm: $("pickerNewForm"),
   pickerNewName: $("pickerNewName"),
   closePicker: $("closePicker"),
+  // messages and help
+  toasts: $("toasts"),
+  shortcutsDialog: $("shortcutsDialog"),
+  openShortcuts: $("openShortcuts"),
+  closeShortcuts: $("closeShortcuts"),
 };
 
 /* ---------------------------------------------------------------------
@@ -83,6 +96,11 @@ const DEFAULT_VIDEO_WIDTH = 760;
 const AUDIO_PLAYER_WIDTH = 880;
 
 const DATA_SAVER_KEY = "dataSaver"; // localStorage key, see initialDataSaver()
+const PLAY_COUNT_SECONDS = 15; // listen this long (or the whole song if shorter) to count a play
+const RECENT_LIMIT = 10; // tiles in "Recently played"
+const MOST_PLAYED_LIMIT = 25; // songs in the "Most played" playlist
+const MOST_PLAYED_ID = "most"; // its id in the playlist drawer (real playlists have numbers)
+const MAX_FAILED_IN_A_ROW = 3; // broken songs skipped before giving up
 
 const state = {
   currentId: "", // song ID of the loaded song, as a string ("" = nothing yet)
@@ -92,6 +110,14 @@ const state = {
   bytesStreamed: 0, // HLS chunk bytes downloaded since the page opened
   scrubbing: false, // true while dragging the seek bar
   countArmed: false, // true until the play count for this song is sent
+  listened: 0, // seconds actually listened to the current song (seeks don't count)
+  lastTime: 0, // currentTime at the previous timeupdate, to measure listening
+  failedInARow: 0, // songs that failed to load, one after another
+  // Shuffle and repeat are settings of this device, like the volume.
+  shuffle: localStorage.getItem("shuffle") === "1",
+  repeat: ["all", "one"].includes(localStorage.getItem("repeat")) ? localStorage.getItem("repeat") : "off",
+  shuffleSeen: new Set(), // songs already played in this shuffle round
+  shuffleHistory: [], // songs shuffle played before this one, for "previous"
   videoWidth: loadSavedVideoWidth(),
   queue: [], // upcoming songs: [{ id, title }, ...]; saved on the server
   queueVersion: 0, // +1 on every change made on this page
@@ -143,7 +169,8 @@ function loadSavedVideoWidth() {
 const library = new Map();
 
 function buildLibraryIndex() {
-  dom.allSongs.querySelectorAll(".track").forEach((row) => {
+  dom.allSongs.querySelectorAll(".track").forEach((row, index) => {
+    row.dataset.order = String(index); // the server's order (newest first), for "Newest first"
     library.set(row.dataset.songId, {
       title: row.dataset.title,
       kind: row.dataset.kind,
@@ -199,7 +226,7 @@ function firstLetter(text) {
    4. LIBRARY (tiles, rows, filter, view mode)
    --------------------------------------------------------------------- */
 
-// Adds the thumbnail + round play button to a "Most played" tile.
+// Adds the thumbnail + round play button to a "Recently played" tile.
 function decorateTile(tile) {
   const id = tile.dataset.songId || "";
   if (!id) return;
@@ -266,16 +293,34 @@ function filterLibrary() {
   const type = dom.mediaFilter.value;
 
   dom.allSongs.querySelectorAll(".track").forEach((row) => {
-    const text = (
-      row.dataset.title +
-      " " +
-      (row.dataset.folder || "")
-    ).toLowerCase();
+    const text = row.dataset.title.toLowerCase();
     const matchesText = term === "" || text.includes(term);
     const matchesType =
       type === "all" || type === row.dataset.kind;
     row.hidden = !matchesText || !matchesType;
   });
+}
+
+/*
+  Sorting moves the existing rows around; nothing is fetched again.
+  Intl.Collator compares names the way people expect: case doesn't matter,
+  and numbers compare as numbers ("Track 2" before "Track 10").
+  The order also decides what "next" and "previous" play.
+*/
+const SORT_KEY = "librarySort";
+const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const sorters = {
+  added: (a, b) => a.dataset.order - b.dataset.order,
+  name: (a, b) => nameOrder.compare(a.dataset.title, b.dataset.title) || a.dataset.order - b.dataset.order,
+  "name-desc": (a, b) => nameOrder.compare(b.dataset.title, a.dataset.title) || a.dataset.order - b.dataset.order,
+};
+
+function sortLibrary(order) {
+  if (!sorters[order]) order = "added";
+  dom.sortSongs.value = order;
+  [...dom.allSongs.querySelectorAll(".track")]
+    .sort(sorters[order])
+    .forEach((row) => dom.allSongs.appendChild(row)); // appending an existing node moves it
 }
 
 // Smooth-scroll the "All songs" list to a song and flash it.
@@ -320,31 +365,50 @@ function syncActive() {
   }
 }
 
-// After a play is recorded: +1 on the row, and add/sort the "Most played" tile.
+// After a play is recorded: +1 on the row, and move the song to the front of
+// "Recently played" (at most RECENT_LIMIT tiles). "Most played" is computed
+// from the rows, so redrawing the playlists updates it.
 function bumpCount(id, title) {
-  const increment = (el) => {
-    const count = el?.querySelector(".play-count");
-    if (count) count.textContent = String(Number(count.textContent) + 1);
-  };
-
+  const now = Date.now();
   const row = findById(id, ".track");
-  increment(row);
+  const count = row?.querySelector(".play-count");
+  if (count) count.textContent = String(Number(count.textContent) + 1);
+  if (row) row.dataset.playedAt = String(now);
 
-  dom.mostPlayed.querySelector(".empty")?.remove();
-
+  dom.recentPlayed.querySelector(".empty")?.remove();
   let tile = findById(id, ".tile");
   if (!tile) {
     tile = createTile(id, title, row?.dataset.kind);
     decorateTile(tile);
-    dom.mostPlayed.prepend(tile);
   }
-  increment(tile);
+  tile.dataset.playedAt = String(now);
+  dom.recentPlayed.prepend(tile);
+  [...dom.recentPlayed.querySelectorAll(".tile")].slice(RECENT_LIMIT).forEach((t) => t.remove());
 
-  // keep the strip sorted by play count, highest first
-  const countOf = (t) => Number(t.querySelector(".play-count").textContent);
-  [...dom.mostPlayed.querySelectorAll(".tile")]
-    .sort((a, b) => countOf(b) - countOf(a))
-    .forEach((t) => dom.mostPlayed.appendChild(t));
+  paintPlayedAgo();
+  syncActive();
+  renderPlaylists();
+}
+
+// "Just now", "5 min ago", "3 h ago", "Yesterday", "4 days ago", "12 Dec"
+function timeAgo(ms) {
+  if (!ms) return "";
+  const minutes = Math.floor((Date.now() - ms) / 60000);
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return minutes + " min ago";
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours + " h ago";
+  const days = Math.floor(hours / 24);
+  if (days === 1) return "Yesterday";
+  if (days < 7) return days + " days ago";
+  return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+function paintPlayedAgo() {
+  dom.recentPlayed.querySelectorAll(".tile").forEach((tile) => {
+    const label = tile.querySelector(".played-ago");
+    if (label) label.textContent = timeAgo(Number(tile.dataset.playedAt));
+  });
 }
 
 function createTile(id, title, kind) {
@@ -363,8 +427,7 @@ function createTile(id, title, kind) {
   name.appendChild(nameText);
 
   const meta = document.createElement("div");
-  meta.className = "meta";
-  meta.innerHTML = '<span class="play-count">0</span> plays by you';
+  meta.className = "meta played-ago";
 
   const copy = document.createElement("div");
   copy.className = "tile-copy";
@@ -422,7 +485,8 @@ function playTrack(id, title, options = {}) {
   stopCurrentMedia();
   state.activeMedia = media;
   state.currentId = id;
-  state.countArmed = true;
+  state.shuffleSeen.add(id);
+  armPlayCount();
 
   loadSource(media, id, startAt, startPaused);
   showPlayer(id, displayTitle);
@@ -437,13 +501,28 @@ function playTrack(id, title, options = {}) {
     syncActive();
     return;
   }
-  media
-    .play()
-    .then(() => recordPlay(media, id))
-    .catch((err) => {
-      console.error("Playback error:", err);
-      syncActive();
-    });
+  media.play().catch((err) => {
+    // NotAllowedError: the browser wants a click first (autoplay rules).
+    // Loading errors arrive as the element's "error" event instead.
+    console.error("Playback error:", err);
+    syncActive();
+  });
+}
+
+// Play the loaded song again from the start, counting it as a new play.
+function replayCurrent() {
+  const media = state.activeMedia;
+  if (!state.currentId || !media.src) return;
+  armPlayCount();
+  media.currentTime = 0;
+  media.play().catch(() => syncActive());
+}
+
+// Play a song, or restart it if it's the one already loaded (playTrack
+// would just pause it).
+function startSong(id, title) {
+  if (String(id) === state.currentId && state.activeMedia.src) replayCurrent();
+  else playTrack(id, title);
 }
 
 function stopCurrentMedia() {
@@ -634,6 +713,37 @@ function savePlaybackProgress(keepalive = false) {
     .catch((err) => console.error("Could not save playback position:", err));
 }
 
+/*
+  When does a play count? After PLAY_COUNT_SECONDS (15 s) of actual listening,
+  or the whole song if it's shorter. Starting a song and skipping it at once
+  shouldn't make it "most played". Listening is measured from timeupdate
+  events (about 4 a second): only small forward steps while playing are
+  added up, so seeking ahead doesn't count as listening.
+*/
+function armPlayCount() {
+  state.countArmed = true;
+  state.listened = 0;
+  state.lastTime = 0;
+}
+
+function trackListening(media) {
+  if (media !== state.activeMedia || !state.countArmed) return;
+  const now = media.currentTime;
+  const step = now - state.lastTime;
+  state.lastTime = now;
+  if (media.paused || media.seeking || step <= 0 || step > 1.5) return; // a seek, not listening
+  state.listened += step;
+  if (state.listened >= playThreshold(media)) recordPlay(media);
+}
+
+function playThreshold(media) {
+  const duration = media.duration;
+  // timeupdate stops a little before the very end, hence the half-second slack
+  return Number.isFinite(duration) && duration > 0
+    ? Math.min(PLAY_COUNT_SECONDS, Math.max(0.5, duration - 0.5))
+    : PLAY_COUNT_SECONDS;
+}
+
 // Send "this song was played" to the server once per song load.
 function recordPlay(target, expectedId = state.currentId) {
   if (
@@ -661,18 +771,104 @@ function recordPlay(target, expectedId = state.currentId) {
     .catch((err) => console.error("Could not record play:", err));
 }
 
+/* ---------------------------------------------------------------------
+   5b. NEXT: what plays after this song
+     1. repeat one, when a song ends: the same song again
+     2. the queue, if anything is in it
+     3. shuffle on: a random song from the visible list that this shuffle
+        round hasn't played yet
+     4. otherwise: the next song in the visible list (search, filter and
+        sort all apply)
+   With repeat all, 3 starts a new round and 4 wraps around at the end.
+   --------------------------------------------------------------------- */
+
 // Previous / next song in the visible library order (-1 or +1).
+// Returns false at the end of the list (unless repeat all wraps around).
 function playAdjacentTrack(direction) {
   const tracks = [...dom.allSongs.querySelectorAll(".track")];
-  const currentIndex = tracks.findIndex((t) => t.dataset.songId === state.currentId);
-  if (currentIndex < 0) return;
+  const count = tracks.length;
+  let index = tracks.findIndex((t) => t.dataset.songId === state.currentId);
+  if (index < 0) index = direction > 0 ? -1 : count; // nothing loaded: start at an end
 
-  for (let i = currentIndex + direction; i >= 0 && i < tracks.length; i += direction) {
+  for (let step = 1; step <= count; step++) {
+    let i = index + direction * step;
+    if (i < 0 || i >= count) {
+      if (state.repeat !== "all") return false;
+      i = ((i % count) + count) % count;
+    }
     if (!tracks[i].hidden) {
-      playTrack(tracks[i].dataset.songId, tracks[i].dataset.title);
-      return;
+      startSong(tracks[i].dataset.songId, tracks[i].dataset.title);
+      return true;
     }
   }
+  return false;
+}
+
+function visibleTracks() {
+  return [...dom.allSongs.querySelectorAll(".track")].filter((t) => !t.hidden);
+}
+
+function playShuffled() {
+  const unplayed = () =>
+    visibleTracks().filter(
+      (t) => t.dataset.songId !== state.currentId && !state.shuffleSeen.has(t.dataset.songId),
+    );
+  let pool = unplayed();
+  if (pool.length === 0) {
+    if (state.repeat !== "all") return false; // every song played once: done
+    state.shuffleSeen.clear(); // start a new round
+    pool = unplayed();
+    if (pool.length === 0) {
+      if (visibleTracks().length === 0) return false;
+      replayCurrent(); // only one song to choose from
+      return true;
+    }
+  }
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  if (state.currentId) {
+    state.shuffleHistory.push(state.currentId);
+    if (state.shuffleHistory.length > 200) state.shuffleHistory.shift();
+  }
+  startSong(pick.dataset.songId, pick.dataset.title);
+  return true;
+}
+
+// Previous: with shuffle, the song shuffle played before this one;
+// otherwise the song above it in the list.
+function playPreviousTrack() {
+  if (state.shuffle && state.shuffleHistory.length > 0) {
+    const id = state.shuffleHistory.pop();
+    startSong(id, titleFor(id));
+    return;
+  }
+  playAdjacentTrack(-1);
+}
+
+function setShuffle(on) {
+  state.shuffle = on;
+  localStorage.setItem("shuffle", on ? "1" : "0");
+  state.shuffleSeen.clear(); // a new round
+  if (state.currentId) state.shuffleSeen.add(state.currentId);
+  renderModes();
+}
+
+// off -> all -> one -> off
+function cycleRepeat() {
+  state.repeat = { off: "all", all: "one", one: "off" }[state.repeat];
+  localStorage.setItem("repeat", state.repeat);
+  renderModes();
+}
+
+const REPEAT_LABELS = { off: "Repeat: off", all: "Repeat: all songs", one: "Repeat: this song" };
+
+function renderModes() {
+  dom.shuffle.setAttribute("aria-pressed", String(state.shuffle));
+  dom.shuffle.classList.toggle("is-on", state.shuffle);
+  dom.shuffle.title = (state.shuffle ? "Shuffle: on" : "Shuffle: off") + " (S)";
+  dom.repeat.dataset.mode = state.repeat;
+  dom.repeat.classList.toggle("is-on", state.repeat !== "off");
+  dom.repeat.setAttribute("aria-label", REPEAT_LABELS[state.repeat]);
+  dom.repeat.title = REPEAT_LABELS[state.repeat] + " (R)";
 }
 
 // Update the seek bar and the two time labels.
@@ -683,6 +879,175 @@ function paintTime() {
   if (!state.scrubbing) dom.scrub.value = String(media.currentTime);
   dom.curTime.textContent = formatTime(media.currentTime);
   dom.durTime.textContent = formatTime(media.duration);
+}
+
+/* ---------------------------------------------------------------------
+   5c. WAVES: the audio visualizer
+       The Web Audio API can listen to the <audio> element:
+
+         <audio> -> MediaElementSource -> AnalyserNode -> speakers
+
+       The AnalyserNode runs an FFT (Fast Fourier Transform) on the sound
+       and tells us, many times a second, how loud each frequency is. We
+       split that into bass, mids and treble and let each drive one wave:
+       loud bass makes the wide wave swell, hi-hats make the fast one ripple.
+
+       Things to be careful about:
+         - An element can be connected only once, and after that its sound
+           goes ONLY through the AudioContext. If the context isn't running
+           (browsers start it "suspended" until the user clicks something),
+           the song would be silent. So we connect only after resume() has
+           actually succeeded, and otherwise leave the audio untouched.
+         - Old iPhones play HLS natively (no hls.js); routing that through
+           Web Audio can go silent, so there we don't connect at all.
+         - Drawing stops when the music is paused and the waves have settled,
+           and browsers pause requestAnimationFrame in background tabs, so it
+           costs nothing when nobody is looking. No network data either.
+         - "Reduce motion" in the OS turns it off.
+   --------------------------------------------------------------------- */
+const VISUALIZER_KEY = "visualizer";
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+const waves = {
+  on: localStorage.getItem(VISUALIZER_KEY) !== "0" && !reducedMotion.matches,
+  context: null, // AudioContext, made on the first play (needs a click)
+  analyser: null,
+  bins: null, // loudness per frequency, 0-255
+  connected: false,
+  frame: 0, // requestAnimationFrame id (0 = not drawing)
+  levels: [0, 0, 0], // smoothed bass, mid, treble (0-1)
+  phase: 0,
+  lastTime: 0,
+};
+
+// Each wave: which band drives it, how many crests fit across, speed, colour.
+// They sit behind the controls, so they're kept faint: background, not show.
+const WAVE_SHAPES = [
+  { band: 0, crests: 1.2, speed: 0.7, color: "rgba(56, 189, 248, 0.22)", fill: "rgba(2, 132, 199, 0.10)", width: 1.5 },
+  { band: 1, crests: 2.1, speed: -1.0, color: "rgba(125, 211, 252, 0.16)", fill: "rgba(125, 211, 252, 0.05)", width: 1.2 },
+  { band: 2, crests: 3.4, speed: 1.5, color: "rgba(248, 250, 252, 0.10)", fill: null, width: 1 },
+];
+const WAVE_HEIGHT = 0.42; // the loudest swell, as a share of half the player's height
+// FFT bins for each band. With fftSize 512 at 44.1 kHz a bin is ~86 Hz wide.
+const BANDS = [
+  [1, 4], // ~90-350 Hz: bass and kick
+  [4, 30], // ~350 Hz-2.6 kHz: voice, guitar, most melody
+  [30, 120], // ~2.6-10 kHz: cymbals, hi-hats, "air"
+];
+
+function canShowWaves() {
+  return waves.on && state.activeMedia === dom.audio && Boolean(window.AudioContext);
+}
+
+// Called on every "play" of the audio element (a click started it, so the
+// AudioContext is allowed to start).
+async function connectWaves() {
+  if (!canShowWaves() || waves.connected) {
+    startWaves();
+    return;
+  }
+  if (!window.Hls?.isSupported()) return; // native HLS (old iOS): leave the audio alone
+  try {
+    waves.context ||= new AudioContext();
+    await waves.context.resume();
+    if (waves.context.state !== "running" || waves.connected) return;
+    const source = waves.context.createMediaElementSource(dom.audio);
+    const analyser = waves.context.createAnalyser();
+    analyser.fftSize = 512; // 256 frequency bins
+    analyser.smoothingTimeConstant = 0.8; // calmer, less jittery levels
+    source.connect(analyser);
+    analyser.connect(waves.context.destination); // keep the sound going to the speakers
+    waves.analyser = analyser;
+    waves.bins = new Uint8Array(analyser.frequencyBinCount);
+    waves.connected = true;
+    startWaves();
+  } catch (err) {
+    console.error("Visualizer unavailable:", err); // the music plays on without it
+  }
+}
+
+function startWaves() {
+  const show = canShowWaves() && waves.connected;
+  dom.visualizer.hidden = !show;
+  if (show && !waves.frame) {
+    waves.lastTime = performance.now();
+    waves.frame = requestAnimationFrame(drawWaves);
+  }
+}
+
+function setWaves(on) {
+  waves.on = on;
+  dom.visualizerToggle.checked = on;
+  if (on && !dom.audio.paused) connectWaves();
+  else startWaves();
+}
+
+function bandLevel([from, to]) {
+  let sum = 0;
+  for (let i = from; i < to; i++) sum += waves.bins[i];
+  return sum / (to - from) / 255;
+}
+
+function drawWaves(now) {
+  waves.frame = 0;
+  if (dom.visualizer.hidden) return;
+  const canvas = dom.visualizer;
+  const ratio = window.devicePixelRatio || 1;
+  const width = Math.round(canvas.clientWidth * ratio);
+  const height = Math.round(canvas.clientHeight * ratio);
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width; // sharp lines on high-DPI screens
+    canvas.height = height;
+  }
+
+  const playing = !dom.audio.paused && state.activeMedia === dom.audio;
+  if (playing) waves.analyser.getByteFrequencyData(waves.bins);
+  // Ease towards the new loudness so the waves swell instead of jumping;
+  // paused, the targets are 0 and the waves calm down to a flat line.
+  waves.levels = waves.levels.map((level, i) => {
+    const target = playing ? bandLevel(BANDS[i]) : 0;
+    return level + (target - level) * 0.18;
+  });
+
+  const seconds = Math.min(0.1, (now - waves.lastTime) / 1000);
+  waves.lastTime = now;
+  const energy = (waves.levels[0] + waves.levels[1] + waves.levels[2]) / 3;
+  waves.phase += seconds * (playing ? 0.5 + energy * 1.5 : 0.2);
+
+  const g = canvas.getContext("2d");
+  g.clearRect(0, 0, width, height);
+  g.lineCap = "round";
+  const middle = height * 0.55; // a little below centre, under the title
+  WAVE_SHAPES.forEach((shape) => {
+    // A soft base swell while playing, plus the band's loudness (treble is
+    // quieter by nature, so it's boosted).
+    const level = waves.levels[shape.band] * (shape.band === 2 ? 2.2 : 1);
+    const amplitude = middle * WAVE_HEIGHT * Math.min(1, (playing ? 0.08 : 0) + level);
+    g.beginPath();
+    for (let x = 0; x <= width; x += 3 * ratio) {
+      const along = x / width;
+      const taper = Math.sin(Math.PI * along); // pinned to the middle at both ends
+      const y =
+        middle +
+        amplitude * taper * Math.sin(along * shape.crests * 2 * Math.PI + waves.phase * shape.speed);
+      if (x === 0) g.moveTo(x, y);
+      else g.lineTo(x, y);
+    }
+    g.strokeStyle = shape.color;
+    g.lineWidth = shape.width * ratio;
+    g.stroke();
+    if (shape.fill) {
+      // a faint glow under the wave, down to the bottom edge
+      g.lineTo(width, height);
+      g.lineTo(0, height);
+      g.closePath();
+      g.fillStyle = shape.fill;
+      g.fill();
+    }
+  });
+
+  // Keep drawing while playing or still settling; stop when flat and paused.
+  if (playing || energy > 0.002) waves.frame = requestAnimationFrame(drawWaves);
 }
 
 /* ---------------------------------------------------------------------
@@ -710,27 +1075,31 @@ function playFromQueue() {
   }
   queueChanged();
 
-  // playTrack would pause if it's the same song, so restart it instead.
-  // Re-arm the counter so this replay counts as a play too.
-  if (next.id === state.currentId) {
-    state.countArmed = true;
-    state.activeMedia.currentTime = 0;
-    state.activeMedia.play().catch(() => {});
-    return true;
-  }
-  playTrack(next.id, next.title);
+  // startSong restarts the song if it's the one playing now; the replay
+  // counts as a play too.
+  startSong(next.id, next.title);
   return true;
 }
 
-// "Next" = queued song if there is one, otherwise next in the library.
+// "Next" = queued song if there is one, otherwise shuffle or the list.
+// Returns false when there is nothing more to play.
 function playNextTrack() {
-  if (playFromQueue()) return;
-  playAdjacentTrack(1);
+  if (playFromQueue()) return true;
+  if (state.shuffle) return playShuffled();
+  return playAdjacentTrack(1);
 }
 
-function handleMediaEnded() {
+function handleMediaEnded(media) {
+  if (media !== state.activeMedia) return;
+  trackListening(media); // the last fraction of a short song
   syncActive();
-  playNextTrack();
+  if (state.repeat === "one") {
+    replayCurrent();
+    return;
+  }
+  if (!playNextTrack()) {
+    showToast(state.shuffle ? "Shuffle played every song. Turn on repeat to keep going." : "End of the list.");
+  }
 }
 
 // Draw the queue panel (and the badge on the floating button).
@@ -876,7 +1245,6 @@ function queueSongIds() {
 
 function openSaveQueueForm() {
   dom.saveQueueForm.hidden = false;
-  dom.saveQueueNote.hidden = true;
   const today = new Date().toLocaleDateString(undefined, { day: "numeric", month: "short" });
   dom.saveQueueName.value = "Queue " + today;
   dom.saveQueueName.focus();
@@ -897,21 +1265,12 @@ async function saveQueueAsPlaylist(event) {
   try {
     const playlist = await createPlaylist(name, ids.map(Number));
     closeSaveQueueForm();
-    showQueueNote(`Saved "${playlist.name}" with ${playlist.songs.length} song(s).`);
+    showToast(`Saved "${playlist.name}" with ${playlist.songs.length} song(s).`);
   } catch (err) {
-    showQueueNote("Could not save: " + err.message, true);
+    showToast("Could not save the queue: " + err.message, { error: true });
   } finally {
     button.disabled = false;
   }
-}
-
-function showQueueNote(text, isError = false) {
-  const note = dom.saveQueueNote;
-  note.textContent = text;
-  note.classList.toggle("is-error", isError);
-  note.hidden = false;
-  window.clearTimeout(note.hideTimer);
-  note.hideTimer = window.setTimeout(() => (note.hidden = true), 4000);
 }
 
 /* ---------------------------------------------------------------------
@@ -1004,65 +1363,111 @@ function emptyItem(className, text) {
   return li;
 }
 
-// Draw the playlist list inside the menu drawer.
+/*
+  "Most played" is a playlist nobody has to maintain: your top songs by play
+  count (ties: the more recently played first). It isn't stored anywhere; it
+  is computed from the play counts already on the page, so it updates the
+  moment a play is counted. It can be played and browsed, not edited.
+*/
+function mostPlayedPlaylist() {
+  const songs = [...dom.allSongs.querySelectorAll(".track")]
+    .map((row) => ({
+      id: row.dataset.songId,
+      title: row.dataset.title,
+      plays: Number(row.querySelector(".play-count")?.textContent) || 0,
+      playedAt: Number(row.dataset.playedAt) || 0,
+    }))
+    .filter((song) => song.plays > 0)
+    .sort((a, b) => b.plays - a.plays || b.playedAt - a.playedAt)
+    .slice(0, MOST_PLAYED_LIMIT);
+  return { id: MOST_PLAYED_ID, name: "Most played", songs, auto: true };
+}
+
+function findPlaylist(id) {
+  if (id === MOST_PLAYED_ID) return mostPlayedPlaylist();
+  return state.playlists.find((p) => p.id === Number(id));
+}
+
+// Draw the playlist list inside the menu drawer: "Most played" first, then
+// the user's own playlists.
 function renderPlaylists() {
   dom.playlistList.textContent = "";
+  dom.playlistList.appendChild(playlistItem(mostPlayedPlaylist()));
   if (state.playlists.length === 0) {
     dom.playlistList.appendChild(
-      emptyItem("pl-empty", "No playlists yet. Create one above."),
+      emptyItem("pl-empty", "No playlists of your own yet. Create one above."),
     );
-    return;
+  }
+  state.playlists.forEach((playlist) => dom.playlistList.appendChild(playlistItem(playlist)));
+}
+
+function playlistItem(playlist) {
+  const open = state.expandedPlaylists.has(playlist.id);
+  const id = playlist.id;
+
+  const count = document.createElement("span");
+  count.className = "pl-count";
+  count.textContent = String(playlist.songs.length);
+
+  const play = makeButton("pl-action", "▶", "Play " + playlist.name, { action: "play", id });
+  play.disabled = playlist.songs.length === 0;
+
+  const head = document.createElement("div");
+  head.className = "pl-head";
+  head.append(
+    makeButton("pl-name", (open ? "▾ " : "▸ ") + playlist.name, "Show songs in " + playlist.name, { action: "toggle", id }),
+    count,
+    play,
+  );
+  if (playlist.auto) {
+    const badge = document.createElement("span");
+    badge.className = "pl-auto";
+    badge.textContent = "auto";
+    badge.title = "Made from your play counts; updates by itself";
+    head.insertBefore(badge, count);
+  } else {
+    head.append(makeButton("pl-action", "✕", "Delete " + playlist.name, { action: "delete", id }));
   }
 
-  state.playlists.forEach((playlist) => {
-    const open = state.expandedPlaylists.has(playlist.id);
-    const id = playlist.id;
+  const li = document.createElement("li");
+  li.className = "pl-item" + (playlist.auto ? " is-auto" : "");
+  li.appendChild(head);
+  if (!open) return li;
 
-    const count = document.createElement("span");
-    count.className = "pl-count";
-    count.textContent = String(playlist.songs.length);
-
-    const play = makeButton("pl-action", "▶", "Play " + playlist.name, { action: "play", id });
-    play.disabled = playlist.songs.length === 0;
-
-    const head = document.createElement("div");
-    head.className = "pl-head";
-    head.append(
-      makeButton("pl-name", (open ? "▾ " : "▸ ") + playlist.name, "Show songs in " + playlist.name, { action: "toggle", id }),
-      count,
-      play,
-      makeButton("pl-action", "✕", "Delete " + playlist.name, { action: "delete", id }),
+  const songs = document.createElement("ol");
+  songs.className = "pl-songs";
+  if (playlist.songs.length === 0) {
+    songs.appendChild(
+      emptyItem(
+        "pl-empty",
+        playlist.auto ? "Songs you listen to will show up here." : "Empty. Use ♪+ on a song to add it.",
+      ),
     );
-
-    const li = document.createElement("li");
-    li.className = "pl-item";
-    li.appendChild(head);
-
-    if (open) {
-      const songs = document.createElement("ol");
-      songs.className = "pl-songs";
-      if (playlist.songs.length === 0) {
-        songs.appendChild(emptyItem("pl-empty", "Empty. Use ♪+ on a song to add it."));
-      }
-      playlist.songs.forEach((song, index) => {
-        const row = document.createElement("li");
-        row.className = "pl-song";
-        row.append(
-          makeButton("pl-song-title", song.title, "Play " + song.title, { action: "playsong", id, index }),
-          makeButton("pl-action", "✕", "Remove " + song.title + " from playlist", { action: "removesong", id, songId: song.id }),
-        );
-        songs.appendChild(row);
-      });
-      li.appendChild(songs);
+  }
+  playlist.songs.forEach((song, index) => {
+    const row = document.createElement("li");
+    row.className = "pl-song";
+    row.append(makeButton("pl-song-title", song.title, "Play " + song.title, { action: "playsong", id, index }));
+    if (playlist.auto) {
+      const plays = document.createElement("span");
+      plays.className = "pl-plays";
+      plays.textContent = song.plays + (song.plays === 1 ? " play" : " plays");
+      row.append(plays);
+    } else {
+      row.append(
+        makeButton("pl-action", "✕", "Remove " + song.title + " from playlist", { action: "removesong", id, songId: song.id }),
+      );
     }
-    dom.playlistList.appendChild(li);
+    songs.appendChild(row);
   });
+  li.appendChild(songs);
+  return li;
 }
 
 async function handlePlaylistListClick(event) {
   const btn = event.target.closest("button[data-action]");
   if (!btn) return;
-  const playlist = state.playlists.find((p) => p.id === Number(btn.dataset.id));
+  const playlist = findPlaylist(btn.dataset.id);
   if (!playlist) return;
 
   try {
@@ -1084,14 +1489,27 @@ async function handlePlaylistListClick(event) {
         await removeSongFromPlaylist(playlist.id, Number(btn.dataset.songId));
         break;
       case "delete":
-        if (confirm('Delete playlist "' + playlist.name + '"?')) {
-          await deletePlaylist(playlist.id);
-        }
+        // No "are you sure?" box: delete at once, and offer Undo, which
+        // creates the playlist again with the same name and songs.
+        await deletePlaylist(playlist.id);
+        showToast(`Deleted "${playlist.name}".`, {
+          action: { label: "Undo", run: () => restorePlaylist(playlist) },
+        });
         break;
     }
   } catch (err) {
     console.error("Playlist action failed:", err);
-    alert("Something went wrong. Please try again.");
+    showToast("Something went wrong with that playlist. Please try again.", { error: true });
+  }
+}
+
+async function restorePlaylist(playlist) {
+  try {
+    await createPlaylist(playlist.name, playlist.songs.map((song) => song.id));
+    showToast(`Restored "${playlist.name}".`);
+  } catch (err) {
+    console.error("Could not restore playlist:", err);
+    showToast("Could not restore the playlist.", { error: true });
   }
 }
 
@@ -1132,9 +1550,11 @@ async function addPickedSong(playlistId) {
     await addSongToPlaylist(playlistId, state.pickerId);
     dom.playlistPicker.close();
     if (state.pickerButton) flashButton(state.pickerButton);
+    const playlist = state.playlists.find((p) => p.id === playlistId);
+    if (playlist) showToast(`Added to "${playlist.name}".`);
   } catch (err) {
     console.error("Could not add song to playlist:", err);
-    alert("Could not add the song to that playlist.");
+    showToast("Could not add the song to that playlist.", { error: true });
   }
 }
 
@@ -1156,7 +1576,7 @@ function initPlaylists() {
       dom.newPlaylistName.value = "";
     } catch (err) {
       console.error("Could not create playlist:", err);
-      alert("Could not create the playlist.");
+      showToast("Could not create the playlist.", { error: true });
     }
   });
   dom.playlistList.addEventListener("click", handlePlaylistListClick);
@@ -1175,7 +1595,7 @@ function initPlaylists() {
       await addPickedSong(playlist.id);
     } catch (err) {
       console.error("Could not create playlist:", err);
-      alert("Could not create the playlist.");
+      showToast("Could not create the playlist.", { error: true });
     }
   });
   dom.closePicker.addEventListener("click", () => dom.playlistPicker.close());
@@ -1184,6 +1604,45 @@ function initPlaylists() {
   });
 
   loadPlaylists();
+}
+
+/* ---------------------------------------------------------------------
+   7c. TOASTS
+       A short message at the top of the screen that goes away by itself.
+       Unlike alert(), it doesn't freeze the page or need a click, and it
+       can carry one action button ("Undo"). The container is an aria-live
+       region, so screen readers announce each message.
+   --------------------------------------------------------------------- */
+const MAX_TOASTS = 3;
+
+function showToast(text, { error = false, action = null, duration = 4000 } = {}) {
+  const toast = document.createElement("div");
+  toast.className = "toast" + (error ? " is-error" : "");
+  const message = document.createElement("span");
+  message.className = "toast-text";
+  message.textContent = text;
+  toast.append(message);
+
+  const close = () => {
+    toast.classList.add("is-leaving");
+    window.setTimeout(() => toast.remove(), 200);
+  };
+  if (action) {
+    const button = makeButton("toast-action", action.label, action.label);
+    button.addEventListener("click", () => {
+      close();
+      action.run();
+    });
+    toast.append(button);
+    duration = Math.max(duration, 6000); // time to reach the button
+  }
+  const dismiss = makeButton("toast-close", "✕", "Dismiss");
+  dismiss.addEventListener("click", close);
+  toast.append(dismiss);
+
+  dom.toasts.append(toast);
+  while (dom.toasts.children.length > MAX_TOASTS) dom.toasts.firstChild.remove();
+  window.setTimeout(close, duration);
 }
 
 /* ---------------------------------------------------------------------
@@ -1228,21 +1687,30 @@ document.addEventListener("keydown", (event) => {
 });
 
 // ---- Player controls ----
-dom.playPause.addEventListener("click", () => {
+function togglePlayback() {
   const media = state.activeMedia;
   if (!media.src) return;
   if (media.paused) media.play().then(syncActive).catch(() => {});
   else media.pause();
   syncActive();
-});
-dom.previousTrack.addEventListener("click", () => playAdjacentTrack(-1));
+}
+
+dom.playPause.addEventListener("click", togglePlayback);
+dom.previousTrack.addEventListener("click", playPreviousTrack);
 dom.nextTrack.addEventListener("click", playNextTrack);
+dom.shuffle.addEventListener("click", () => setShuffle(!state.shuffle));
+dom.repeat.addEventListener("click", cycleRepeat);
 dom.locateCurrent.addEventListener("click", () => scrollToSong(state.currentId));
 
-dom.volume.addEventListener("input", () => {
-  dom.audio.volume = Number(dom.volume.value);
-  dom.video.volume = Number(dom.volume.value);
-});
+function setVolume(value) {
+  const volume = Math.min(1, Math.max(0, Number(value)));
+  dom.volume.value = String(volume);
+  for (const media of [dom.audio, dom.video]) {
+    media.volume = volume;
+    media.muted = false; // moving the volume unmutes, like every player
+  }
+}
+dom.volume.addEventListener("input", () => setVolume(dom.volume.value));
 dom.videoSize.addEventListener("input", () => setVideoWidth(dom.videoSize.value));
 
 dom.scrub.addEventListener("pointerdown", () => (state.scrubbing = true));
@@ -1259,16 +1727,22 @@ dom.scrub.addEventListener("change", () => {
 [dom.audio, dom.video].forEach((media) => {
   media.addEventListener("playing", () => {
     delete media.dataset.retried; // playing fine again: allow a future retry
-    recordPlay(media);
+    state.failedInARow = 0;
   });
-  media.addEventListener("timeupdate", paintTime);
+  media.addEventListener("timeupdate", () => {
+    paintTime();
+    trackListening(media);
+  });
   media.addEventListener("loadedmetadata", paintTime);
-  media.addEventListener("play", syncActive);
+  media.addEventListener("play", () => {
+    syncActive();
+    if (media === dom.audio) connectWaves();
+  });
   media.addEventListener("pause", () => {
     syncActive();
     if (state.activeMedia === media) savePlaybackProgress();
   });
-  media.addEventListener("ended", handleMediaEnded);
+  media.addEventListener("ended", () => handleMediaEnded(media));
   media.addEventListener("error", () => handleMediaError(media));
 });
 
@@ -1276,7 +1750,7 @@ dom.scrub.addEventListener("change", () => {
 if ("mediaSession" in navigator) {
   const session = navigator.mediaSession;
   session.setActionHandler("nexttrack", playNextTrack);
-  session.setActionHandler("previoustrack", () => playAdjacentTrack(-1));
+  session.setActionHandler("previoustrack", playPreviousTrack);
   session.setActionHandler("play", () => {
     if (state.activeMedia.src) state.activeMedia.play().catch(console.error);
   });
@@ -1286,6 +1760,10 @@ if ("mediaSession" in navigator) {
 // ---- Library controls ----
 dom.search.addEventListener("input", filterLibrary);
 dom.mediaFilter.addEventListener("change", filterLibrary);
+dom.sortSongs.addEventListener("change", () => {
+  localStorage.setItem(SORT_KEY, dom.sortSongs.value);
+  sortLibrary(dom.sortSongs.value);
+});
 dom.listView.addEventListener("click", () => setLibraryView("list"));
 dom.gridView.addEventListener("click", () => setLibraryView("grid"));
 
@@ -1340,6 +1818,77 @@ window.addEventListener("popstate", () => {
     return;
   }
   playTrack(song, titleFor(song), { fromHistory: true });
+});
+
+/* ---------------------------------------------------------------------
+   8a. KEYS: keyboard shortcuts (press ? for the list)
+       Ignored while typing in a box, with Ctrl/Cmd/Alt held (those belong
+       to the browser), and while a dialog is open.
+   --------------------------------------------------------------------- */
+function seekBy(seconds) {
+  const media = state.activeMedia;
+  if (!media.src || !Number.isFinite(media.duration)) return;
+  media.currentTime = Math.min(Math.max(0, media.currentTime + seconds), Math.max(0, media.duration - 0.1));
+  paintTime();
+}
+
+function toggleMute() {
+  const muted = !dom.audio.muted;
+  dom.audio.muted = muted;
+  dom.video.muted = muted;
+  showToast(muted ? "Muted. Press M again to unmute." : "Sound on.", { duration: 1500 });
+}
+
+const shortcuts = {
+  " ": togglePlayback,
+  k: togglePlayback,
+  arrowleft: (e) => seekBy(e.shiftKey ? -30 : -5),
+  arrowright: (e) => seekBy(e.shiftKey ? 30 : 5),
+  arrowup: () => setVolume(Number(dom.volume.value) + 0.1),
+  arrowdown: () => setVolume(Number(dom.volume.value) - 0.1),
+  n: playNextTrack,
+  p: playPreviousTrack,
+  m: toggleMute,
+  s: () => {
+    setShuffle(!state.shuffle);
+    showToast(state.shuffle ? "Shuffle on." : "Shuffle off.", { duration: 1500 });
+  },
+  r: () => {
+    cycleRepeat();
+    showToast(REPEAT_LABELS[state.repeat] + ".", { duration: 1500 });
+  },
+  "/": () => dom.search.focus(),
+  q: () => {
+    if (!desktopQuery.matches) toggleDrawer("queue"); // on wide screens the queue is always shown
+  },
+  "?": () => dom.shortcutsDialog.showModal(),
+};
+
+document.addEventListener("keydown", (event) => {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (document.querySelector("dialog[open]")) return;
+  const key = event.key.toLowerCase();
+  const target = event.target;
+  if (target.closest?.("input, textarea, select, [contenteditable]")) {
+    // sliders still pass on letters; their arrow keys move the slider
+    const slider = target.matches?.('input[type="range"]');
+    if (!slider || key.startsWith("arrow") || key === " ") return;
+  }
+  // Space on a focused button presses that button, as it should
+  if (key === " " && target.closest?.("button, a, [role='button']")) return;
+  const action = shortcuts[key];
+  if (!action) return;
+  event.preventDefault(); // e.g. Space would scroll the page, / would open quick find
+  action(event);
+});
+
+dom.openShortcuts.addEventListener("click", () => {
+  setDrawer(null);
+  dom.shortcutsDialog.showModal();
+});
+dom.closeShortcuts.addEventListener("click", () => dom.shortcutsDialog.close());
+dom.shortcutsDialog.addEventListener("click", (event) => {
+  if (event.target === dom.shortcutsDialog) dom.shortcutsDialog.close(); // click on the dim area
 });
 
 /* ---------------------------------------------------------------------
@@ -1423,8 +1972,12 @@ async function handleMediaError(media) {
   const resumeAt = media.currentTime;
   const wasPlaying = !media.paused;
   const response = await authFetch("/api/me");
-  if (!response.ok || id !== state.currentId || media.dataset.retried === id) {
-    syncActive();
+  if (!response.ok || id !== state.currentId) {
+    syncActive(); // signed out or paused: authFetch is already dealing with it
+    return;
+  }
+  if (media.dataset.retried === id) {
+    skipBrokenSong(id); // the retry failed too: the song itself is the problem
     return;
   }
   media.dataset.retried = id;
@@ -1432,6 +1985,26 @@ async function handleMediaError(media) {
   loadSource(media, id, resumeAt, !wasPlaying);
   if (wasPlaying) media.play().catch(() => syncActive());
   else syncActive();
+}
+
+// A song that won't load (file gone, transcoding broken, server error):
+// say so and move on instead of stopping the music. After a few failures in
+// a row it's probably the connection, so stop rather than race through the
+// whole library.
+function skipBrokenSong(id) {
+  state.failedInARow++;
+  syncActive();
+  const title = titleFor(id);
+  if (state.failedInARow >= MAX_FAILED_IN_A_ROW) {
+    showToast(
+      `Couldn't play "${title}". Stopped after ${MAX_FAILED_IN_A_ROW} songs in a row failed. Check your connection.`,
+      { error: true, duration: 8000 },
+    );
+    return;
+  }
+  showToast(`Couldn't play "${title}". Skipping to the next song.`, { error: true });
+  if (state.repeat === "one") return; // repeating a broken song would loop forever
+  playNextTrack();
 }
 
 function nudgePausedBanner() {
@@ -1455,8 +2028,21 @@ document.addEventListener("visibilitychange", () => {
    9. START
    --------------------------------------------------------------------- */
 buildLibraryIndex();
+sortLibrary(localStorage.getItem(SORT_KEY));
 setVideoWidth(state.videoWidth, false);
 decorateAllTiles();
+paintPlayedAgo();
+window.setInterval(paintPlayedAgo, 60 * 1000); // "Just now" -> "1 min ago" ...
+renderModes();
+
+dom.visualizerToggle.checked = waves.on;
+dom.visualizerToggle.addEventListener("change", () => {
+  localStorage.setItem(VISUALIZER_KEY, dom.visualizerToggle.checked ? "1" : "0");
+  setWaves(dom.visualizerToggle.checked);
+});
+reducedMotion.addEventListener("change", () => {
+  if (reducedMotion.matches) setWaves(false);
+});
 renderQueue();
 loadQueue();
 initPlaylists();

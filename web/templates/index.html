@@ -59,29 +59,27 @@
         {{end}}
 
         <section>
-          <div class="section-head"><h2>Most played ( By You )</h2></div>
-          <div class="strip" id="mostPlayed">
-            {{if .MostPlayed}} {{range .MostPlayed}}
+          <div class="section-head"><h2>Recently played</h2></div>
+          <div class="strip" id="recentPlayed">
+            {{if .Recent}} {{range .Recent}}
             <article
               class="tile"
               data-song-id="{{.ID}}"
               data-kind="{{.Kind}}"
               data-stream="{{.Stream}}"
               data-title="{{.Title}}"
+              data-played-at="{{.PlayedAt}}"
               title="{{.Title}}"
             >
               <div class="tile-copy">
                 <div class="tile-title">
                   <span class="tile-title-text">{{.Title}}</span>
                 </div>
-                <div class="meta">
-                  <span class="play-count">{{.PlayCount}}</span>
-                  plays by you
-                </div>
+                <div class="meta played-ago"></div>
               </div>
             </article>
             {{end}} {{else}}
-            <p class="empty">Play a song and it will show up here.</p>
+            <p class="empty">Songs you play will show up here.</p>
             {{end}}
           </div>
         </section>
@@ -97,6 +95,15 @@
                 placeholder="Search songs"
                 autocomplete="off"
               />
+              <select
+                id="sortSongs"
+                class="search sort-songs"
+                aria-label="Sort songs"
+              >
+                <option value="added">Newest first</option>
+                <option value="name">Name A–Z</option>
+                <option value="name-desc">Name Z–A</option>
+              </select>
               <select
                 id="mediaFilter"
                 class="search media-filter"
@@ -125,14 +132,14 @@
               data-kind="{{.Kind}}"
               data-stream="{{.Stream}}"
               data-title="{{.Title}}"
-              data-folder="{{.Folder}}"
+              data-played-at="{{.PlayedAt}}"
               title="{{.Title}}"
             >
               <span class="play-btn" aria-hidden="true">▶</span>
               <span class="track-copy">
                 <span class="track-title">{{.Title}}</span>
                 <span class="meta">
-                  {{if .Folder}}{{.Folder}} · {{end}}{{.AddedLabel}} ·
+                  {{.AddedLabel}} ·
                   <span class="play-count">{{.PlayCount}}</span> plays
                 </span>
               </span>
@@ -204,7 +211,6 @@
             ✕
           </button>
         </form>
-        <p class="queue-save-note" id="saveQueueNote" role="status" hidden></p>
 
         <div class="queue-label">Now playing</div>
         <div
@@ -290,6 +296,14 @@
           </span>
         </label>
         <div class="data-used" id="dataUsed">Streamed this session: 0 MB</div>
+        <label class="switch-row visualizer-setting">
+          <input type="checkbox" id="visualizerToggle" />
+          <span class="switch" aria-hidden="true"></span>
+          <span class="switch-text">
+            <strong>Visualizer</strong>
+            <small>Faint waves behind the player that move with the song.</small>
+          </span>
+        </label>
       </div>
       <form class="menu-bottom" method="post" action="/logout">
         <div class="menu-user">
@@ -298,11 +312,38 @@
         </div>
         <div class="menu-links">
           <a class="menu-link" href="/account">Account</a>
+          <button class="menu-link link-btn" type="button" id="openShortcuts">Shortcuts</button>
           {{if .Me.IsAdmin}}<a class="menu-link" href="/admin">Manage users</a>{{end}}
         </div>
         <button class="logout-btn" type="submit">Log out</button>
       </form>
     </nav>
+
+    <!-- ===================== KEYBOARD SHORTCUTS (press ?) ===================== -->
+    <dialog class="picker shortcuts" id="shortcutsDialog" aria-label="Keyboard shortcuts">
+      <div class="picker-head">
+        <h2>Keyboard shortcuts</h2>
+        <button id="closeShortcuts" class="icon-btn square" type="button" aria-label="Close">
+          ✕
+        </button>
+      </div>
+      <dl class="shortcut-list">
+        <dt><kbd>Space</kbd> / <kbd>K</kbd></dt><dd>Play / pause</dd>
+        <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Back / forward 5 seconds</dd>
+        <dt><kbd>Shift</kbd> + <kbd>←</kbd> <kbd>→</kbd></dt><dd>Back / forward 30 seconds</dd>
+        <dt><kbd>N</kbd> / <kbd>P</kbd></dt><dd>Next / previous song</dd>
+        <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Volume up / down</dd>
+        <dt><kbd>M</kbd></dt><dd>Mute / unmute</dd>
+        <dt><kbd>S</kbd></dt><dd>Shuffle on / off</dd>
+        <dt><kbd>R</kbd></dt><dd>Repeat: off → all → one</dd>
+        <dt><kbd>/</kbd></dt><dd>Search songs</dd>
+        <dt><kbd>Q</kbd></dt><dd>Open / close the queue</dd>
+        <dt><kbd>?</kbd></dt><dd>This list</dd>
+      </dl>
+    </dialog>
+
+    <!-- ===================== TOASTS (short messages) ===================== -->
+    <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
     <!-- ===================== ADD-TO-PLAYLIST DIALOG ===================== -->
     <dialog class="picker" id="playlistPicker" aria-label="Add to playlist">
@@ -361,6 +402,33 @@
         >
           &gt;&gt;
         </button>
+        <button
+          class="icon-btn square mode-btn"
+          id="shuffle"
+          type="button"
+          aria-pressed="false"
+          aria-label="Shuffle"
+          title="Shuffle (S)"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
+          </svg>
+        </button>
+        <button
+          class="icon-btn square mode-btn"
+          id="repeat"
+          type="button"
+          data-mode="off"
+          aria-label="Repeat: off"
+          title="Repeat: off (R)"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3" />
+          </svg>
+          <span class="repeat-one" aria-hidden="true">1</span>
+        </button>
         <div class="player-title" id="playerTitle">Nothing playing</div>
         <span
           class="quality"
@@ -402,6 +470,8 @@
           aria-label="Volume"
         />
       </div>
+      <!-- Soft waves behind the controls that move with the music (songs only; drawn by app.js) -->
+      <canvas class="visualizer" id="visualizer" aria-hidden="true" hidden></canvas>
       <div class="seek-row">
         <span class="time" id="curTime">0:00</span>
         <input
