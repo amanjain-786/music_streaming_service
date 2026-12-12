@@ -23,11 +23,15 @@ const (
 	loginRateLimit  = 40 // attempts per IP...
 	loginRateWindow = time.Minute
 	maxFormBytes    = 4096 // ...and the largest form body any endpoint accepts
+
+	keyRateLimit  = 60 // HLS keys per user per minute: one per song played, so this is generous
+	keyRateWindow = time.Minute
 )
 
 // Config is what the server needs from the config file.
 type Config struct {
 	MediaRoots []string
+	HLSDir     string // where the transcode command wrote encrypted chunks
 }
 
 // Server holds everything the handlers share.
@@ -35,7 +39,10 @@ type Server struct {
 	store        *store.Store
 	auth         *auth.Service
 	loginLimiter *auth.RateLimiter
+	keyLimiter   *auth.RateLimiter
+	media        *auth.MediaSigner // signs the expiring ?t= tokens on media URLs
 	mediaRoots   []string
+	hlsDir       string
 	templates    *template.Template
 	static       fs.FS
 	log          *slog.Logger
@@ -51,11 +58,20 @@ func New(st *store.Store, authService *auth.Service, cfg Config, logger *slog.Lo
 	if err != nil {
 		return nil, err
 	}
+	// A separate secret from the one that signs login tokens: each key has
+	// one job, so leaking or rotating one doesn't affect the other.
+	mediaSecret, err := st.Secret(context.Background(), "media_token_hs256", 32)
+	if err != nil {
+		return nil, fmt.Errorf("load media token secret: %w", err)
+	}
 	return &Server{
 		store:        st,
 		auth:         authService,
 		loginLimiter: auth.NewRateLimiter(loginRateLimit, loginRateWindow),
+		keyLimiter:   auth.NewRateLimiter(keyRateLimit, keyRateWindow),
+		media:        auth.NewMediaSigner(mediaSecret),
 		mediaRoots:   cfg.MediaRoots,
+		hlsDir:       cfg.HLSDir,
 		templates:    templates,
 		static:       static,
 		log:          logger,

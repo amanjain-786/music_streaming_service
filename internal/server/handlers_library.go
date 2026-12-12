@@ -22,6 +22,7 @@ type Song struct {
 	Title           string
 	Initial         string
 	Kind            string // "audio" or "video"
+	Stream          string // "hls" (encrypted chunks) or "file" (one file, expiring link)
 	Folder          string
 	PlayCount       int // plays by the current user
 	GlobalPlayCount int // plays by everyone
@@ -80,13 +81,22 @@ func (s *Server) librarySongs(ctx context.Context) ([]Song, error) {
 	if err != nil {
 		return nil, err
 	}
+	streamed, err := s.store.StreamedSongs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	songs := make([]Song, 0, len(media))
 	for _, item := range media {
+		kind, stream := mediaKind(item.RelativePath), "file"
+		if _, ok := streamed[item.ID]; ok && kind == "audio" {
+			stream = "hls"
+		}
 		songs = append(songs, Song{
 			ID:         item.ID,
 			Title:      item.Title,
 			Initial:    initial(item.Title),
-			Kind:       mediaKind(item.RelativePath),
+			Kind:       kind,
+			Stream:     stream,
 			Folder:     s.displayFolder(item.RootPath, item.RelativePath),
 			Added:      item.ModifiedAt,
 			AddedLabel: item.ModifiedAt.Format("02 Jan 2006"),

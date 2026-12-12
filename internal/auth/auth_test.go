@@ -382,3 +382,34 @@ func TestReadCredentialsFile(t *testing.T) {
 		t.Fatalf("got %+v; want %+v", creds, want)
 	}
 }
+
+func TestMediaTokens(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	m := NewMediaSigner([]byte("media-secret-media-secret-media-s"))
+	m.now = func() time.Time { return now }
+
+	token := m.Sign(PurposeHLS, 42, 7, time.Hour)
+	if user, err := m.Verify(PurposeHLS, token, 42); err != nil || user != 7 {
+		t.Fatalf("valid token: user %d, %v", user, err)
+	}
+	parts := strings.Split(token, ".")
+	for name, check := range map[string]func() error{
+		"another song": func() error { _, err := m.Verify(PurposeHLS, token, 43); return err },
+		"another kind": func() error { _, err := m.Verify(PurposeFile, token, 42); return err },
+		"another user": func() error { _, err := m.Verify(PurposeHLS, "8."+parts[1]+"."+parts[2], 42); return err },
+		"later expiry": func() error { _, err := m.Verify(PurposeHLS, parts[0]+".9999999999."+parts[2], 42); return err },
+		"empty":        func() error { _, err := m.Verify(PurposeHLS, "", 42); return err },
+		"other secret": func() error {
+			_, err := NewMediaSigner([]byte("another-secret-another-secret-xx")).Verify(PurposeHLS, token, 42)
+			return err
+		},
+	} {
+		if err := check(); !errors.Is(err, ErrMediaTokenInvalid) {
+			t.Errorf("%s: %v; want ErrMediaTokenInvalid", name, err)
+		}
+	}
+	now = now.Add(time.Hour)
+	if _, err := m.Verify(PurposeHLS, token, 42); !errors.Is(err, ErrMediaTokenExpired) {
+		t.Fatalf("after an hour: %v; want expired", err)
+	}
+}

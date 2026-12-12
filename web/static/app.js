@@ -77,6 +77,7 @@ const AUDIO_PLAYER_WIDTH = 880;
 const state = {
   currentId: "", // song ID of the loaded song, as a string ("" = nothing yet)
   activeMedia: dom.audio, // whichever of <audio>/<video> is in use
+  hls: null, // the hls.js player while an encrypted song is loaded
   scrubbing: false, // true while dragging the seek bar
   countArmed: false, // true until the play count for this song is sent
   videoWidth: loadSavedVideoWidth(),
@@ -103,9 +104,11 @@ function loadSavedVideoWidth() {
   here because that's what data-song-id attributes hold). The server turns an
   ID into a file; the page never sees or sends a file path.
 
-  library: id -> { title, kind } for every song on the page, built once from
-  the rows so code that only has an ID (queue, URL, playlists) can look up
-  the title and whether it is a video.
+  library: id -> { title, kind, stream } for every song on the page, built
+  once from the rows so code that only has an ID (queue, URL, playlists) can
+  look up the title, whether it is a video, and how it streams:
+    "hls"   encrypted chunks, played by hls.js (transcoded songs)
+    "file"  one file behind an expiring link (videos, songs not transcoded yet)
 */
 const library = new Map();
 
@@ -114,6 +117,7 @@ function buildLibraryIndex() {
     library.set(row.dataset.songId, {
       title: row.dataset.title,
       kind: row.dataset.kind,
+      stream: row.dataset.stream,
     });
   });
 }
@@ -126,8 +130,16 @@ function mediaFor(id) {
   return isVideo(id) ? dom.video : dom.audio;
 }
 
+function isHls(id) {
+  return library.get(String(id))?.stream === "hls";
+}
+
 function streamUrl(id) {
   return "/api/songs/" + encodeURIComponent(id) + "/stream";
+}
+
+function hlsUrl(id) {
+  return "/api/songs/" + encodeURIComponent(id) + "/hls/master.m3u8";
 }
 
 // "75" -> "1:15"
@@ -389,7 +401,9 @@ function playTrack(id, title, options = {}) {
   renderQueue();
 
   if (startPaused) {
-    media.load();
+    // A plain element needs load() to fetch metadata while paused; hls.js
+    // is already loading, and load() would cut it off from the element.
+    if (!state.hls) media.load();
     syncActive();
     return;
   }
@@ -406,14 +420,46 @@ function stopCurrentMedia() {
   dom.audio.pause();
   dom.video.pause();
   if (state.currentId && state.activeMedia.src) savePlaybackProgress();
+  destroyHls();
   dom.audio.src = "";
   dom.video.src = "";
   delete dom.audio.dataset.songId;
   delete dom.video.dataset.songId;
 }
 
+/*
+  Load a song into <audio>/<video>. Two ways, decided by the server (data-stream):
+
+  - HLS (transcoded songs): hls.js downloads the playlist, the AES key and the
+    encrypted 6-second chunks, decrypts each chunk in the browser (WebCrypto),
+    and feeds the audio to the element through Media Source Extensions. The
+    network tab only ever shows encrypted .ts chunks. Safari can play HLS
+    natively, so if hls.js can't run there we hand it the playlist directly.
+  - File (videos, songs not transcoded yet): the element loads the file
+    itself, through a link that expires.
+*/
 function loadSource(media, id, startAt, startPaused) {
   if (startPaused) media.preload = "metadata";
+  media.dataset.songId = id; // which song this element is loaded with
+
+  if (isHls(id) && window.Hls?.isSupported()) {
+    const hls = new Hls({
+      startPosition: startAt > 0 ? startAt : -1, // -1 = from the start
+      // Buffer about 30s ahead: enough to ride out a slow patch without
+      // downloading the whole song up front.
+      maxBufferLength: 30,
+    });
+    state.hls = hls;
+    hls.on(Hls.Events.ERROR, (_event, data) => {
+      // hls.js retries small hiccups itself; "fatal" means it has given up
+      // (an expired link, a removed account, a missing song).
+      if (data.fatal && state.hls === hls) handleMediaError(media);
+    });
+    hls.attachMedia(media);
+    hls.loadSource(hlsUrl(id));
+    return;
+  }
+
   if (startAt > 0) {
     media.addEventListener(
       "loadedmetadata",
@@ -424,8 +470,20 @@ function loadSource(media, id, startAt, startPaused) {
       { once: true },
     );
   }
-  media.dataset.songId = id; // which song this element is loaded with
-  media.src = streamUrl(id);
+  const nativeHls = isHls(id) && media.canPlayType("application/vnd.apple.mpegurl");
+  if (isHls(id) && !nativeHls) {
+    console.error("This browser can't play HLS");
+    return;
+  }
+  media.src = nativeHls ? hlsUrl(id) : streamUrl(id);
+}
+
+// Stop hls.js and let go of the element (also clears its src).
+function destroyHls() {
+  if (!state.hls) return;
+  const hls = state.hls;
+  state.hls = null;
+  hls.destroy();
 }
 
 function showPlayer(id, title) {
@@ -997,7 +1055,10 @@ dom.scrub.addEventListener("change", () => {
 
 // ---- <audio> and <video> events (same handlers for both) ----
 [dom.audio, dom.video].forEach((media) => {
-  media.addEventListener("playing", () => recordPlay(media));
+  media.addEventListener("playing", () => {
+    delete media.dataset.retried; // playing fine again: allow a future retry
+    recordPlay(media);
+  });
   media.addEventListener("timeupdate", paintTime);
   media.addEventListener("loadedmetadata", paintTime);
   media.addEventListener("play", syncActive);
@@ -1135,24 +1196,29 @@ async function authFetch(url, options = {}) {
   return response;
 }
 
-// <audio>/<video> load the stream themselves, so authFetch can't help them.
-// When one fails, ask the server who we are: that refreshes an expired
-// session, reloads a paused account, or sends a removed one to login. If the
-// session is fine afterwards, retry the song once from where it stopped.
+// <audio>/<video> and hls.js load media themselves, so authFetch can't help
+// them. When loading fails, ask the server who we are: that refreshes an
+// expired session, reloads a paused account, or sends a removed one to
+// login. If the session is fine afterwards, reload the song once from where
+// it stopped; that also fetches fresh links if the old ones expired (a song
+// paused for over an hour).
 async function handleMediaError(media) {
-  if (media !== state.activeMedia || !state.currentId || !media.getAttribute("src")) {
+  if (media !== state.activeMedia || !state.currentId || (!state.hls && !media.getAttribute("src"))) {
     return; // clearing src on purpose also fires "error"
   }
   const id = state.currentId;
+  const resumeAt = media.currentTime;
+  const wasPlaying = !media.paused;
   const response = await authFetch("/api/me");
   if (!response.ok || id !== state.currentId || media.dataset.retried === id) {
     syncActive();
     return;
   }
   media.dataset.retried = id;
-  const resumeAt = media.currentTime;
-  loadSource(media, id, resumeAt, false);
-  media.play().catch(() => syncActive());
+  destroyHls();
+  loadSource(media, id, resumeAt, !wasPlaying);
+  if (wasPlaying) media.play().catch(() => syncActive());
+  else syncActive();
 }
 
 function nudgePausedBanner() {

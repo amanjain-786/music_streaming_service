@@ -7,6 +7,7 @@ A local Go music and video library backed by SQLite. The server reads its librar
 - Go 1.27 or newer
 - Windows paths are supported by the current configuration; Go's path handling also supports other operating systems
 - Media folders readable by the account running the commands
+- [ffmpeg](https://ffmpeg.org/) (with ffprobe) for the `transcode` command, e.g. `winget install Gyan.FFmpeg`
 
 ## Configuration
 
@@ -17,13 +18,18 @@ Copy `config.example.json` to `config.json`, then replace the placeholder media 
   "media_roots": ["C:/Path/To/Music", "C:/Path/To/Videos"],
   "database_path": "plays.db",
   "credentials_file": "users.txt",
-  "listen_address": ":8080"
+  "listen_address": ":8080",
+  "hls_dir": "hls",
+  "ffmpeg_path": "ffmpeg",
+  "ffprobe_path": "ffprobe"
 }
 ```
 
 `config.json` is ignored by Git, while `config.example.json` contains only placeholders and is safe to commit. Paths may be absolute or relative to `config.json`. The config is shared by the server and catalog scanner. Keep the database private: it holds accounts (bcrypt password hashes) and the key that signs login tokens.
 
 `credentials_file` is only read by the one-time `import-users` command (see below). Accounts live in the database.
+
+`hls_dir` is where `transcode` writes encrypted song chunks (default: `hls` next to `config.json`, ignored by Git). `ffmpeg_path` and `ffprobe_path` can be bare names found on `PATH` or full paths.
 
 ## Commands
 
@@ -98,6 +104,20 @@ The scan command is safe to run repeatedly and can be scheduled independently. I
 
 The server does not scan folders at startup or for each page request. Its library view contains songs with at least one available catalog location. Run `go run ./cmd/musicstream scan` after adding, removing, moving, or changing files.
 
+### Encrypted streaming
+
+After a scan, transcode the new songs so they stream as encrypted HLS:
+
+```powershell
+go run ./cmd/musicstream transcode              # only songs not done yet; safe to stop with Ctrl+C
+go run ./cmd/musicstream transcode --jobs 2     # fewer songs at once (default: half the CPU cores, max 4)
+go run ./cmd/musicstream transcode --redo       # transcode everything again
+```
+
+Each song becomes AAC at 64k, 128k and 256k, keeping only levels at or below the original's bitrate. Each level is cut into 6-second MPEG-TS chunks, and every chunk is encrypted with AES-128 using a random key per song. Chunks go in `hls_dir/<content hash>/<kbps>/`; keys are stored only in the database. The original files are not moved or changed; `scan` keeps cataloging them and reports how many songs still need transcoding.
+
+The browser plays transcoded songs with hls.js. It gets a key only while logged in and active, and chunk and key links carry a signed token that expires after an hour. The original file of a transcoded song is never served. Videos, and songs not transcoded yet, stream as plain files through an expiring link. See `learnings/04-transcoding-and-hls.md` for the full design and its limits.
+
 ## Catalog schema
 
 - `songs.id` is the stable internal song ID.
@@ -119,11 +139,12 @@ Every authenticated response carries `X-Account-Status: active|paused`. The page
 ## Project layout
 
 ```
-cmd/musicstream/     command-line entry point: server, scan, reset-play-data
+cmd/musicstream/     command-line entry point: server, scan, transcode, accounts
 internal/config/     loads and validates config.json
 internal/catalog/    scans media folders into the songs / media_locations tables
 internal/store/      opens SQLite, runs schema migrations, all app queries
-internal/auth/       accounts, passwords, JWT access + refresh tokens, middleware
+internal/auth/       accounts, passwords, JWT access + refresh tokens, media link tokens, middleware
+internal/hls/        ffprobe/ffmpeg transcoding, AES-128 chunk encryption, HLS playlists
 internal/server/     HTTP routes, handlers and page rendering
 web/templates/       HTML templates (index, login)
 web/static/          CSS, JavaScript and icons

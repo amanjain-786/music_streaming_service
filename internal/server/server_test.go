@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"musicstream/internal/auth"
 	"musicstream/internal/catalog"
+	"musicstream/internal/hls"
 	"musicstream/internal/store"
 )
 
@@ -27,7 +29,10 @@ type testApp struct {
 	t      *testing.T
 	h      http.Handler
 	auth   *auth.Service
+	store  *store.Store
+	hlsDir string
 	songID int64
+	hash   string           // the song's content hash
 	ids    map[string]int64 // username -> user ID
 }
 
@@ -77,11 +82,13 @@ func newTestApp(t *testing.T) *testApp {
 		}
 		ids[name] = u.ID
 	}
-	srv, err := New(st, svc, Config{MediaRoots: []string{root}}, logger)
+	hlsDir := filepath.Join(base, "hls")
+	srv, err := New(st, svc, Config{MediaRoots: []string{root}, HLSDir: hlsDir}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &testApp{t: t, h: srv.Handler(), auth: svc, songID: songs[0].ID, ids: ids}
+	return &testApp{t: t, h: srv.Handler(), auth: svc, store: st, hlsDir: hlsDir,
+		songID: songs[0].ID, hash: songs[0].ContentHash, ids: ids}
 }
 
 // login posts the login form and returns the response and the cookies set.
@@ -215,12 +222,18 @@ func TestStreamByID(t *testing.T) {
 	app := newTestApp(t)
 	me := app.mustLogin("alice")
 
-	rec := app.do(me, "GET", fmt.Sprintf("/api/songs/%d/stream", app.songID), nil)
+	// The stable URL redirects to the file under an expiring token.
+	redirect := app.do(me, "GET", fmt.Sprintf("/api/songs/%d/stream", app.songID), nil)
+	fileURL := redirect.Header().Get("Location")
+	if redirect.Code != http.StatusFound || !strings.HasPrefix(fileURL, fmt.Sprintf("/api/songs/%d/file?t=", app.songID)) {
+		t.Fatalf("stream: %d to %q; want 302 to the file with a token", redirect.Code, fileURL)
+	}
+	rec := app.do(me, "GET", fileURL, nil)
 	if rec.Code != http.StatusOK || rec.Body.String() != "fake mp3 bytes" || rec.Header().Get("Content-Type") != "audio/mpeg" {
-		t.Fatalf("stream: %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+		t.Fatalf("file: %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 
-	req := httptest.NewRequest("GET", fmt.Sprintf("/api/songs/%d/stream", app.songID), nil)
+	req := httptest.NewRequest("GET", fileURL, nil)
 	req.AddCookie(me.get(auth.AccessCookie))
 	req.Header.Set("Range", "bytes=5-7")
 	ranged := httptest.NewRecorder()
@@ -476,7 +489,7 @@ func TestPausedUserCanBrowseButNotPlay(t *testing.T) {
 	if rec := app.do(root, "PATCH", userURL, map[string]any{"status": "active"}); rec.Code != http.StatusNoContent {
 		t.Fatalf("resume: %d", rec.Code)
 	}
-	if rec := app.do(alice, "GET", stream, nil); rec.Code != http.StatusOK || rec.Header().Get(auth.StatusHeader) != "active" {
+	if rec := app.do(alice, "GET", stream, nil); rec.Code != http.StatusFound || rec.Header().Get(auth.StatusHeader) != "active" {
 		t.Fatalf("after resume: %d %q", rec.Code, rec.Header().Get(auth.StatusHeader))
 	}
 }
@@ -561,5 +574,159 @@ func TestPasswordChangesSignOutOtherDevices(t *testing.T) {
 	}
 	if rec := app.do(laptop, "GET", "/api/me", nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("after admin reset, alice's laptop: %d; want signed out", rec.Code)
+	}
+}
+
+// transcodeForTest makes a tiny encrypted HLS stream for the test song, the
+// way the transcode command would, without needing ffmpeg: one level (128k)
+// with two chunks of fake TS bytes.
+func (a *testApp) transcodeForTest() (key []byte, plain [][]byte) {
+	a.t.Helper()
+	key = []byte("0123456789abcdef")
+	dir := filepath.Join(a.hlsDir, a.hash, "128")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		a.t.Fatal(err)
+	}
+	playlist := "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n" +
+		"#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n#EXTINF:6.0,\nseg_00000.ts\n#EXTINF:2.5,\nseg_00001.ts\n#EXT-X-ENDLIST\n"
+	os.WriteFile(filepath.Join(dir, "index.m3u8"), []byte(playlist), 0o644)
+	for i := range 2 {
+		chunk := []byte(strings.Repeat(fmt.Sprintf("chunk %d ", i), 30))
+		enc, err := hls.EncryptChunk(key, uint64(i), chunk)
+		if err != nil {
+			a.t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(dir, fmt.Sprintf("seg_%05d.ts", i)), enc, 0o644)
+		plain = append(plain, chunk)
+	}
+	err := a.store.SaveSongStream(context.Background(), store.SongStream{
+		SongID: a.songID, Key: key, Levels: []int{128}, SourceKbps: 192, Duration: 8.5, SizeBytes: 1,
+	})
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return key, plain
+}
+
+// playlistURLs returns the key URL and chunk URLs of a served media playlist.
+func playlistURLs(t *testing.T, playlist string) (key string, chunks []string) {
+	t.Helper()
+	for _, line := range strings.Split(playlist, "\n") {
+		if after, ok := strings.CutPrefix(line, `#EXT-X-KEY:METHOD=AES-128,URI="`); ok {
+			key = strings.TrimSuffix(after, `"`)
+		} else if strings.HasPrefix(line, "/hls/") {
+			chunks = append(chunks, line)
+		}
+	}
+	if key == "" || len(chunks) == 0 {
+		t.Fatalf("playlist has no key or chunks:\n%s", playlist)
+	}
+	return key, chunks
+}
+
+func TestHLSPlayback(t *testing.T) {
+	app := newTestApp(t)
+	key, plain := app.transcodeForTest()
+	alice := app.mustLogin("alice")
+	base := fmt.Sprintf("/api/songs/%d/hls/", app.songID)
+
+	// The library tells the page to use HLS for this song.
+	if page := app.do(alice, "GET", "/", nil).Body.String(); !strings.Contains(page, `data-stream="hls"`) {
+		t.Fatal(`library page doesn't mark the song data-stream="hls"`)
+	}
+
+	master := app.do(alice, "GET", base+"master.m3u8", nil)
+	if master.Code != http.StatusOK || !strings.Contains(master.Body.String(), "\n128.m3u8\n") ||
+		master.Header().Get("Content-Type") != "application/vnd.apple.mpegurl" {
+		t.Fatalf("master: %d %q\n%s", master.Code, master.Header().Get("Content-Type"), master.Body)
+	}
+	media := app.do(alice, "GET", base+"128.m3u8", nil)
+	if media.Code != http.StatusOK || media.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("media playlist: %d %q", media.Code, media.Header().Get("Cache-Control"))
+	}
+	keyURL, chunks := playlistURLs(t, media.Body.String())
+	if len(chunks) != 2 || !strings.Contains(chunks[0], "?t=") || !strings.HasPrefix(keyURL, "key?t=") {
+		t.Fatalf("playlist URLs lack tokens: key %q, chunks %v", keyURL, chunks)
+	}
+
+	// The player's steps: key (with login), then chunks (token only), then decrypt.
+	gotKey := app.do(alice, "GET", base+keyURL, nil)
+	if gotKey.Code != http.StatusOK || !bytes.Equal(gotKey.Body.Bytes(), key) || gotKey.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("key: %d %q", gotKey.Code, gotKey.Header().Get("Cache-Control"))
+	}
+	for i, chunkURL := range chunks {
+		rec := app.do(nil, "GET", chunkURL, nil) // no cookies at all
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "video/mp2t" {
+			t.Fatalf("chunk %d: %d", i, rec.Code)
+		}
+		if bytes.Contains(rec.Body.Bytes(), []byte("chunk")) {
+			t.Fatalf("chunk %d was sent unencrypted", i)
+		}
+		decrypted, err := hls.DecryptChunk(gotKey.Body.Bytes(), uint64(i), rec.Body.Bytes())
+		if err != nil || !bytes.Equal(decrypted, plain[i]) {
+			t.Fatalf("chunk %d doesn't decrypt with the key and its number: %v", i, err)
+		}
+	}
+
+	// The original file is not available for a transcoded song.
+	if rec := app.do(alice, "GET", fmt.Sprintf("/api/songs/%d/stream", app.songID), nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("direct stream of a transcoded song: %d; want 404", rec.Code)
+	}
+}
+
+func TestHLSKeyAndChunksAreProtected(t *testing.T) {
+	app := newTestApp(t)
+	app.transcodeForTest()
+	alice, bob := app.mustLogin("alice"), app.mustLogin("bob")
+	base := fmt.Sprintf("/api/songs/%d/hls/", app.songID)
+	keyURL, chunks := playlistURLs(t, app.do(alice, "GET", base+"128.m3u8", nil).Body.String())
+	token := strings.TrimPrefix(keyURL, "key?t=")
+
+	cases := []struct {
+		name string
+		s    session
+		url  string
+		want int
+	}{
+		{"master without login", nil, base + "master.m3u8", http.StatusUnauthorized},
+		{"key without login", nil, base + keyURL, http.StatusUnauthorized},
+		{"key without token", alice, base + "key", http.StatusForbidden},
+		{"alice's key link used by bob", bob, base + keyURL, http.StatusForbidden},
+		{"tampered token", alice, base + "key?t=" + token + "x", http.StatusForbidden},
+		{"chunk without token", nil, strings.Split(chunks[0], "?")[0], http.StatusForbidden},
+		{"chunk token for another song", nil, strings.Replace(chunks[0], fmt.Sprintf("/hls/%d/", app.songID), "/hls/999/", 1), http.StatusForbidden},
+		{"level the song doesn't have", nil, strings.Replace(chunks[0], "/128/", "/256/", 1), http.StatusNotFound},
+		{"chunk name that isn't a chunk", nil, strings.Replace(chunks[0], "seg_00000.ts", "index.m3u8", 1), http.StatusNotFound},
+		{"path traversal", nil, strings.Replace(chunks[0], "seg_00000.ts", "..%2F..%2Fplays.db", 1), http.StatusNotFound},
+		{"unknown level playlist", alice, base + "999.m3u8", http.StatusNotFound},
+	}
+	for _, c := range cases {
+		if rec := app.do(c.s, "GET", c.url, nil); rec.Code != c.want {
+			t.Errorf("%s: %d; want %d (%s)", c.name, rec.Code, c.want, strings.TrimSpace(rec.Body.String()))
+		}
+	}
+
+	// Paused: no playlist, no key, even with a valid link.
+	app.auth.SetStatus(context.Background(), app.ids["alice"], "paused")
+	for _, target := range []string{base + "master.m3u8", base + keyURL} {
+		if rec := app.do(alice, "GET", target, nil); rec.Code != http.StatusForbidden {
+			t.Errorf("paused %s: %d; want 403", target, rec.Code)
+		}
+	}
+}
+
+func TestFileLinksExpireAndAreBoundToTheUser(t *testing.T) {
+	app := newTestApp(t)
+	alice, bob := app.mustLogin("alice"), app.mustLogin("bob")
+	fileURL := app.do(alice, "GET", fmt.Sprintf("/api/songs/%d/stream", app.songID), nil).Header().Get("Location")
+
+	if rec := app.do(bob, "GET", fileURL, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("alice's file link used by bob: %d; want 403", rec.Code)
+	}
+	if rec := app.do(alice, "GET", strings.Split(fileURL, "?")[0], nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("file without token: %d; want 403", rec.Code)
+	}
+	if rec := app.do(nil, "GET", fileURL, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("file link without login: %d; want 401", rec.Code)
 	}
 }

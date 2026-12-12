@@ -66,6 +66,7 @@
               class="tile"
               data-song-id="{{.ID}}"
               data-kind="{{.Kind}}"
+              data-stream="{{.Stream}}"
               data-title="{{.Title}}"
               title="{{.Title}}"
             >
@@ -122,6 +123,7 @@
               type="button"
               data-song-id="{{.ID}}"
               data-kind="{{.Kind}}"
+              data-stream="{{.Stream}}"
               data-title="{{.Title}}"
               data-folder="{{.Folder}}"
               title="{{.Title}}"
@@ -384,6 +386,7 @@
       <video id="video" preload="none" playsinline></video>
     </div>
 
+    <script src="/static/vendor/hls.light-1.7.5.min.js"></script>
     <script src="/static/app.js"></script>
   </body>
 </html>

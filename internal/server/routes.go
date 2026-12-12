@@ -41,7 +41,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/admin/users/{id}", s.handleDeleteUser)
 
 	// media and playback
-	mux.HandleFunc("GET /api/songs/{id}/stream", s.handleStream)
+	mux.HandleFunc("GET /api/songs/{id}/stream", s.handleStream) // redirects to /file?t=
+	mux.HandleFunc("GET /api/songs/{id}/file", s.handleFile)
+	mux.HandleFunc("GET /api/songs/{id}/hls/master.m3u8", s.handleHLSMaster)
+	mux.HandleFunc("GET /api/songs/{id}/hls/key", s.handleHLSKey)
+	mux.HandleFunc("GET /api/songs/{id}/hls/{playlist}", s.handleHLSPlaylist) // 64.m3u8, 128.m3u8...
+	mux.HandleFunc("GET /hls/{id}/{kbps}/{chunk}", s.handleHLSChunk)
 	mux.HandleFunc("POST /api/plays", s.handleRecordPlay)
 	mux.HandleFunc("PUT /api/playback", s.handleSavePlayback)
 
@@ -57,10 +62,11 @@ func (s *Server) Handler() http.Handler {
 
 // isPublicPath lists what can be fetched without an access token.
 // Static files (CSS, JS, icons) contain nothing private, and the refresh
-// endpoint authenticates with the refresh cookie instead.
+// endpoint authenticates with the refresh cookie instead. HLS chunks are
+// checked by their own signed ?t= token, and are encrypted anyway.
 func isPublicPath(path string) bool {
 	return path == "/login" || path == "/favicon.svg" || path == "/api/auth/refresh" ||
-		strings.HasPrefix(path, "/static/")
+		strings.HasPrefix(path, "/static/") || strings.HasPrefix(path, "/hls/")
 }
 
 func (s *Server) staticHandler() http.Handler {
@@ -69,7 +75,13 @@ func (s *Server) staticHandler() http.Handler {
 		// Embedded files have no modification time, so the browser can't ask
 		// "has this changed?". no-cache means "check with the server every
 		// time"; the files are small. (Hashed file names will fix this later.)
-		w.Header().Set("Cache-Control", "no-cache")
+		// Vendored libraries have their version in the file name, so a given
+		// name never changes and can be cached for a year.
+		if strings.HasPrefix(r.URL.Path, "/static/vendor/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		files.ServeHTTP(w, r)
 	})
 }

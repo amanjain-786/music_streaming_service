@@ -2,6 +2,7 @@
 //
 //	musicstream [server]                       run the web server (default)
 //	musicstream scan                           update the media catalog from disk
+//	musicstream transcode [--jobs N] [--redo]  make encrypted HLS chunks of new songs (needs ffmpeg)
 //	musicstream reset-play-data --yes          clear play counts and resume positions
 //	musicstream add-user [--admin] <name>      create an account (asks for a password)
 //	musicstream reset-password <name>          set a new password (asks for it)
@@ -61,13 +62,15 @@ func run(ctx context.Context, args []string) error {
 	makeAdmin := flags.Bool("admin", false, "add-user: make the account an admin")
 	importAdmin := flags.String("admin-user", "", "import-users: which imported user becomes admin")
 	importFile := flags.String("file", "", "import-users: credentials file (default: credentials_file from the config)")
+	jobs := flags.Int("jobs", defaultJobs(), "transcode: songs to transcode at the same time")
+	redo := flags.Bool("redo", false, "transcode: transcode every song again, not just new ones")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 
 	wantArgs := 0
 	switch command {
-	case "server", "scan", "import-users":
+	case "server", "scan", "import-users", "transcode":
 	case "reset-play-data":
 		if !*confirmReset {
 			return errors.New("reset-play-data deletes play counts and resume positions; rerun with --yes to confirm")
@@ -75,7 +78,7 @@ func run(ctx context.Context, args []string) error {
 	case "add-user", "reset-password":
 		wantArgs = 1
 	default:
-		return fmt.Errorf("unknown command %q; use server, scan, reset-play-data, add-user, reset-password or import-users", command)
+		return fmt.Errorf("unknown command %q; use server, scan, transcode, reset-play-data, add-user, reset-password or import-users", command)
 	}
 	if flags.NArg() != wantArgs {
 		if wantArgs == 1 {
@@ -97,7 +100,9 @@ func run(ctx context.Context, args []string) error {
 
 	switch command {
 	case "scan":
-		return scan(ctx, st, cfg.MediaRoots)
+		return scan(ctx, st, cfg)
+	case "transcode":
+		return transcode(ctx, st, cfg, *jobs, *redo)
 	case "reset-play-data":
 		if err := st.ResetPlayData(ctx); err != nil {
 			return err
@@ -122,7 +127,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		return importUsers(ctx, st, file, *importAdmin)
 	default:
-		srv, err := server.New(st, authService, server.Config{MediaRoots: cfg.MediaRoots}, logger)
+		srv, err := server.New(st, authService, server.Config{MediaRoots: cfg.MediaRoots, HLSDir: cfg.HLSDir}, logger)
 		if err != nil {
 			return err
 		}
@@ -130,8 +135,8 @@ func run(ctx context.Context, args []string) error {
 	}
 }
 
-func scan(ctx context.Context, st *store.Store, roots []string) error {
-	result, err := catalog.Scan(ctx, st.DB(), roots)
+func scan(ctx context.Context, st *store.Store, cfg config.Config) error {
+	result, err := catalog.Scan(ctx, st.DB(), cfg.MediaRoots)
 	if err != nil {
 		return err
 	}
@@ -141,6 +146,16 @@ func scan(ctx context.Context, st *store.Store, roots []string) error {
 	fmt.Fprintf(stdout, "Catalog scan complete: %d root(s), %d file(s), %d hashed, %d unchanged, %d unavailable location(s).\n",
 		result.RootsScanned, result.FilesFound, result.FilesHashed,
 		result.FilesUnchanged, result.LocationsMissing)
+
+	// The catalog points at the originals, wherever they are; the encrypted
+	// copies are made by a separate command, so remind about new songs.
+	todo, err := songsToTranscode(ctx, st, false)
+	if err != nil {
+		return err
+	}
+	if len(todo) > 0 {
+		fmt.Fprintf(stdout, "%d song(s) are not transcoded yet and stream as plain files; run: musicstream transcode\n", len(todo))
+	}
 	return nil
 }
 

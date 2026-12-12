@@ -29,6 +29,7 @@ type migration func(ctx context.Context, tx *sql.Tx) error
 // migrations[i] moves the database from baselineVersion+i to baselineVersion+i+1.
 var migrations = []migration{
 	migrateUsersAndTokens, // 3 -> 4
+	migrateSongStreams,    // 4 -> 5
 }
 
 // latestVersion is the schema version this build expects.
@@ -160,6 +161,26 @@ func migrateUsersAndTokens(ctx context.Context, tx *sql.Tx) error {
 		CREATE TABLE app_secrets (
 			name  TEXT PRIMARY KEY,
 			value BLOB NOT NULL
+		);
+	`)
+	return err
+}
+
+// migrateSongStreams records which songs have been transcoded into encrypted
+// HLS, with the AES key their chunks are encrypted with. The chunks
+// themselves live on disk in hls_dir/<content_hash>/<kbps>/.
+func migrateSongStreams(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+		CREATE TABLE song_streams (
+			song_id          INTEGER PRIMARY KEY REFERENCES songs(id),
+			-- The AES-128 key for every chunk of this song. It exists only
+			-- here: never in the hls folder, never in a URL.
+			aes_key          BLOB NOT NULL CHECK (length(aes_key) = 16),
+			levels           TEXT NOT NULL,     -- bitrates made, e.g. "64,128"
+			source_kbps      INTEGER NOT NULL,  -- bitrate of the original file
+			duration_seconds REAL NOT NULL,
+			size_bytes       INTEGER NOT NULL,  -- all chunks of all levels
+			created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 		);
 	`)
 	return err
