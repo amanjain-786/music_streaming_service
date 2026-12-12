@@ -50,14 +50,44 @@ func (s *Store) Playlists(ctx context.Context, username string) ([]PlaylistRow, 
 	return playlists, rows.Err()
 }
 
-// CreatePlaylist makes an empty playlist and returns its ID.
-func (s *Store) CreatePlaylist(ctx context.Context, username, name string) (int64, error) {
-	result, err := s.db.ExecContext(ctx,
+// CreatePlaylist makes a playlist holding songIDs (may be empty) in that
+// order and returns its ID. A playlist holds each song once, so repeats keep
+// their first position. Everything happens in one transaction: if any ID is
+// unknown (ErrUnknownSong) no playlist is created at all.
+func (s *Store) CreatePlaylist(ctx context.Context, username, name string, songIDs []int64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx,
 		`INSERT INTO playlists (name, ownername) VALUES (?, ?)`, name, username)
 	if err != nil {
 		return 0, err
 	}
-	return result.LastInsertId()
+	playlistID, err := result.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	seen := map[int64]bool{}
+	for _, songID := range songIDs {
+		if seen[songID] {
+			continue
+		}
+		seen[songID] = true
+		result, err := tx.ExecContext(ctx, `
+			INSERT INTO playlist_songs (playlist_id, song_id, position)
+			SELECT ?, id, ? FROM songs WHERE id = ?
+		`, playlistID, len(seen)-1, songID)
+		if err != nil {
+			return 0, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return 0, ErrUnknownSong
+		}
+	}
+	return playlistID, tx.Commit()
 }
 
 // DeletePlaylist removes a playlist the user owns. Its rows in playlist_songs

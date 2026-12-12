@@ -30,6 +30,7 @@ type migration func(ctx context.Context, tx *sql.Tx) error
 var migrations = []migration{
 	migrateUsersAndTokens, // 3 -> 4
 	migrateSongStreams,    // 4 -> 5
+	migrateUserQueue,      // 5 -> 6
 }
 
 // latestVersion is the schema version this build expects.
@@ -181,6 +182,22 @@ func migrateSongStreams(ctx context.Context, tx *sql.Tx) error {
 			duration_seconds REAL NOT NULL,
 			size_bytes       INTEGER NOT NULL,  -- all chunks of all levels
 			created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+	`)
+	return err
+}
+
+// migrateUserQueue stores each user's "up next" list so it survives reloads
+// and follows them to other devices. It is keyed by user ID (not username,
+// like the older tables), so deleting the user deletes their queue through
+// ON DELETE CASCADE.
+func migrateUserQueue(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+		CREATE TABLE user_queue (
+			user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			position INTEGER NOT NULL,  -- 0 = plays next
+			song_id  INTEGER NOT NULL REFERENCES songs(id),
+			PRIMARY KEY (user_id, position)
 		);
 	`)
 	return err

@@ -31,6 +31,7 @@ type testApp struct {
 	auth   *auth.Service
 	store  *store.Store
 	hlsDir string
+	root   string // the media folder
 	songID int64
 	hash   string           // the song's content hash
 	ids    map[string]int64 // username -> user ID
@@ -87,7 +88,7 @@ func newTestApp(t *testing.T) *testApp {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &testApp{t: t, h: srv.Handler(), auth: svc, store: st, hlsDir: hlsDir,
+	return &testApp{t: t, h: srv.Handler(), auth: svc, store: st, hlsDir: hlsDir, root: root,
 		songID: songs[0].ID, hash: songs[0].ContentHash, ids: ids}
 }
 
@@ -728,5 +729,146 @@ func TestFileLinksExpireAndAreBoundToTheUser(t *testing.T) {
 	}
 	if rec := app.do(nil, "GET", fileURL, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("file link without login: %d; want 401", rec.Code)
+	}
+}
+
+// addSong puts another file in the media folder, rescans, and returns its ID.
+func (a *testApp) addSong(name string) int64 {
+	a.t.Helper()
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(a.root, name), []byte("bytes of "+name), 0o600); err != nil {
+		a.t.Fatal(err)
+	}
+	if _, err := catalog.Scan(ctx, a.store.DB(), []string{a.root}); err != nil {
+		a.t.Fatal(err)
+	}
+	songs, err := a.store.AvailableSongs(ctx)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	for _, song := range songs {
+		if filepath.Base(song.FilePath) == name {
+			return song.ID
+		}
+	}
+	a.t.Fatalf("song %s not cataloged", name)
+	return 0
+}
+
+// songIDs reads the IDs out of a JSON list of songs.
+func songIDs(t *testing.T, body []byte) []int64 {
+	t.Helper()
+	var songs []struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(body, &songs); err != nil {
+		t.Fatalf("decode songs %s: %v", body, err)
+	}
+	ids := []int64{}
+	for _, s := range songs {
+		ids = append(ids, s.ID)
+	}
+	return ids
+}
+
+func TestQueueIsSavedPerUser(t *testing.T) {
+	app := newTestApp(t)
+	second, third := app.addSong("two.mp3"), app.addSong("three.mp3")
+	alice, bob := app.mustLogin("alice"), app.mustLogin("bob")
+
+	if rec := app.do(alice, "GET", "/api/queue", nil); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("empty queue: %d %s; want 200 []", rec.Code, rec.Body)
+	}
+	want := []int64{third, app.songID, second}
+	if rec := app.do(alice, "PUT", "/api/queue", map[string]any{"song_ids": want}); rec.Code != http.StatusNoContent {
+		t.Fatalf("save queue: %d %s", rec.Code, rec.Body)
+	}
+	// Another login of alice (her phone) sees it, in order; bob doesn't.
+	phone := app.mustLogin("alice")
+	if got := songIDs(t, app.do(phone, "GET", "/api/queue", nil).Body.Bytes()); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("alice's queue on another device = %v; want %v", got, want)
+	}
+	if got := songIDs(t, app.do(bob, "GET", "/api/queue", nil).Body.Bytes()); len(got) != 0 {
+		t.Fatalf("bob sees %v; want his own empty queue", got)
+	}
+
+	// A song whose file is gone is left out when the queue is read.
+	os.Remove(filepath.Join(app.root, "two.mp3"))
+	catalog.Scan(context.Background(), app.store.DB(), []string{app.root})
+	if got := songIDs(t, app.do(alice, "GET", "/api/queue", nil).Body.Bytes()); fmt.Sprint(got) != fmt.Sprint([]int64{third, app.songID}) {
+		t.Fatalf("queue after a file was removed = %v", got)
+	}
+
+	tooMany := make([]int64, maxListSongs+1)
+	for i := range tooMany {
+		tooMany[i] = app.songID
+	}
+	for name, c := range map[string]struct {
+		s    session
+		body any
+		want int
+	}{
+		"not logged in":  {nil, map[string]any{"song_ids": want}, http.StatusUnauthorized},
+		"unknown song":   {alice, map[string]any{"song_ids": []int64{app.songID, 99999}}, http.StatusBadRequest},
+		"invalid id":     {alice, map[string]any{"song_ids": []int64{-1}}, http.StatusBadRequest},
+		"too many songs": {alice, map[string]any{"song_ids": tooMany}, http.StatusBadRequest},
+		"wrong field":    {alice, map[string]any{"songs": want}, http.StatusBadRequest},
+	} {
+		if rec := app.do(c.s, "PUT", "/api/queue", c.body); rec.Code != c.want {
+			t.Errorf("%s: %d; want %d", name, rec.Code, c.want)
+		}
+	}
+	// The failed updates left the queue alone.
+	if got := songIDs(t, app.do(alice, "GET", "/api/queue", nil).Body.Bytes()); len(got) != 2 {
+		t.Fatalf("queue after rejected updates = %v; want unchanged", got)
+	}
+}
+
+func TestSaveQueueAsPlaylist(t *testing.T) {
+	app := newTestApp(t)
+	second := app.addSong("two.mp3")
+	alice := app.mustLogin("alice")
+
+	rec := app.do(alice, "POST", "/api/playlists", map[string]any{
+		"name": "Sunday queue", "song_ids": []int64{second, app.songID, second},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create with songs: %d %s", rec.Code, rec.Body)
+	}
+	var created struct {
+		Name  string `json:"name"`
+		Songs []struct {
+			ID int64 `json:"id"`
+		} `json:"songs"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &created)
+	if created.Name != "Sunday queue" || len(created.Songs) != 2 || created.Songs[0].ID != second {
+		t.Fatalf("created = %+v; want 2 songs, %d first (repeat dropped)", created, second)
+	}
+	if body := app.do(alice, "GET", "/api/playlists", nil).Body.String(); !strings.Contains(body, "Sunday queue") {
+		t.Fatalf("playlist not listed: %s", body)
+	}
+
+	// An unknown song rejects the whole thing: no half-made playlist.
+	if rec := app.do(alice, "POST", "/api/playlists", map[string]any{"name": "Bad", "song_ids": []int64{99999}}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown song: %d; want 400", rec.Code)
+	}
+	if body := app.do(alice, "GET", "/api/playlists", nil).Body.String(); strings.Contains(body, `"Bad"`) {
+		t.Fatal("a rejected playlist was created anyway")
+	}
+	// The old way, a name only, still makes an empty playlist.
+	if rec := app.do(alice, "POST", "/api/playlists", map[string]any{"name": "Empty"}); rec.Code != http.StatusCreated ||
+		!strings.Contains(rec.Body.String(), `"songs":[]`) {
+		t.Fatalf("name only: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestRemovingAUserDeletesTheirQueue(t *testing.T) {
+	app := newTestApp(t)
+	root, alice := app.mustLogin("root"), app.mustLogin("alice")
+	app.do(alice, "PUT", "/api/queue", map[string]any{"song_ids": []int64{app.songID}})
+	app.do(root, "DELETE", fmt.Sprintf("/api/admin/users/%d", app.ids["alice"]), nil)
+	if q, err := app.store.Queue(context.Background(), app.ids["alice"]); err != nil || len(q) != 0 {
+		t.Fatalf("removed user's queue = %v, %v; want gone", q, err)
 	}
 }

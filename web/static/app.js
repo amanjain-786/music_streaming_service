@@ -49,6 +49,11 @@ const dom = {
   queueCount: $("queueCount"),
   queueFab: $("queueFab"),
   clearQueue: $("clearQueue"),
+  saveQueue: $("saveQueue"),
+  saveQueueForm: $("saveQueueForm"),
+  saveQueueName: $("saveQueueName"),
+  cancelSaveQueue: $("cancelSaveQueue"),
+  saveQueueNote: $("saveQueueNote"),
   closeQueue: $("closeQueue"),
   // drawers
   menuDrawer: $("menuDrawer"),
@@ -81,7 +86,10 @@ const state = {
   scrubbing: false, // true while dragging the seek bar
   countArmed: false, // true until the play count for this song is sent
   videoWidth: loadSavedVideoWidth(),
-  queue: [], // upcoming songs: [{ id, title }, ...]
+  queue: [], // upcoming songs: [{ id, title }, ...]; saved on the server
+  queueVersion: 0, // +1 on every change made on this page
+  queueSaveTimer: 0, // pending debounced save (0 = none)
+  queueSaving: 0, // saves on their way to the server
   openDrawer: null, // "menu" | "queue" | null
   playlists: [], // [{ id, name, songs: [{ id, title, kind }] }] from /api/playlists
   expandedPlaylists: new Set(), // playlist ids that are open in the drawer
@@ -611,7 +619,7 @@ function addToQueue(id, title) {
   if (state.queue.some((item) => item.id === id)) return; // no duplicates
 
   state.queue.push({ id, title: title || titleFor(id) });
-  renderQueue();
+  queueChanged();
 
   // nothing loaded yet -> start playing right away
   if (!state.currentId) playFromQueue();
@@ -620,8 +628,11 @@ function addToQueue(id, title) {
 // Take the first queued song and play it. Returns false if the queue is empty.
 function playFromQueue() {
   const next = state.queue.shift();
-  renderQueue();
-  if (!next) return false;
+  if (!next) {
+    renderQueue();
+    return false;
+  }
+  queueChanged();
 
   // playTrack would pause if it's the same song, so restart it instead.
   // Re-arm the counter so this replay counts as a play too.
@@ -649,6 +660,7 @@ function handleMediaEnded() {
 // Draw the queue panel (and the badge on the floating button).
 function renderQueue() {
   dom.locateCurrent.disabled = !state.currentId;
+  dom.saveQueue.disabled = queueSongIds().length === 0;
   dom.queueCount.textContent = String(state.queue.length);
   dom.queueNowTitle.textContent = state.currentId
     ? dom.playerTitle.textContent || titleFor(state.currentId)
@@ -699,17 +711,131 @@ function handleQueueListClick(event) {
   switch (btn.dataset.action) {
     case "remove":
       state.queue.splice(index, 1);
-      renderQueue();
+      queueChanged();
       break;
     case "play":
       state.queue.splice(index, 1);
-      playTrack(item.id, item.title); // also re-renders the queue
+      queueChanged();
+      playTrack(item.id, item.title);
       break;
     case "locate":
       setDrawer(null); // on phones, close the drawer so the list is visible
       scrollToSong(item.id);
       break;
   }
+}
+
+/*
+  Saving the queue on the server
+  ------------------------------
+  Every change calls queueChanged(), which redraws at once and saves a moment
+  later (debounced): adding five songs quickly is one request, not five. The
+  request is always the whole list (PUT /api/queue), so it doesn't matter if
+  one is lost or repeated; the next one carries the full truth.
+
+  Loading: at startup and whenever the tab becomes visible again (you may
+  have changed the queue on your phone meanwhile). If the queue was changed
+  on this page while the request was on its way, this page's version wins.
+*/
+const QUEUE_SAVE_DELAY_MS = 800;
+
+function queueChanged() {
+  state.queueVersion++;
+  renderQueue();
+  window.clearTimeout(state.queueSaveTimer);
+  state.queueSaveTimer = window.setTimeout(saveQueueNow, QUEUE_SAVE_DELAY_MS);
+}
+
+async function saveQueueNow(keepalive = false) {
+  window.clearTimeout(state.queueSaveTimer);
+  state.queueSaveTimer = 0;
+  state.queueSaving++;
+  try {
+    const response = await sendJSON(
+      "PUT",
+      "/api/queue",
+      { song_ids: state.queue.map((item) => Number(item.id)) },
+      { keepalive },
+    );
+    if (!response.ok) console.error("Could not save the queue:", response.status);
+  } catch (err) {
+    console.error("Could not save the queue:", err);
+  } finally {
+    state.queueSaving--;
+  }
+}
+
+// Leaving or hiding the page: send a pending save now. keepalive lets the
+// request finish even if the page is being closed.
+function flushQueueSave() {
+  if (state.queueSaveTimer) saveQueueNow(true);
+}
+
+async function loadQueue() {
+  if (state.queueSaveTimer || state.queueSaving) return; // ours is newer
+  const version = state.queueVersion;
+  let songs;
+  try {
+    songs = await api("GET", "/api/queue");
+  } catch (err) {
+    console.error("Could not load the queue:", err);
+    return;
+  }
+  if (version !== state.queueVersion) return; // changed here meanwhile
+  state.queue = songs
+    .filter((song) => library.has(String(song.id)))
+    .map((song) => ({ id: String(song.id), title: song.title }));
+  renderQueue();
+}
+
+/*
+  Save queue as playlist: the song playing now, then everything up next,
+  as a new playlist with a name you choose.
+*/
+function queueSongIds() {
+  const ids = state.currentId ? [state.currentId] : [];
+  for (const item of state.queue) if (!ids.includes(item.id)) ids.push(item.id);
+  return ids;
+}
+
+function openSaveQueueForm() {
+  dom.saveQueueForm.hidden = false;
+  dom.saveQueueNote.hidden = true;
+  const today = new Date().toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  dom.saveQueueName.value = "Queue " + today;
+  dom.saveQueueName.focus();
+  dom.saveQueueName.select();
+}
+
+function closeSaveQueueForm() {
+  dom.saveQueueForm.hidden = true;
+}
+
+async function saveQueueAsPlaylist(event) {
+  event.preventDefault();
+  const name = dom.saveQueueName.value.trim();
+  const ids = queueSongIds();
+  if (!name || ids.length === 0) return;
+  const button = dom.saveQueueForm.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const playlist = await createPlaylist(name, ids.map(Number));
+    closeSaveQueueForm();
+    showQueueNote(`Saved "${playlist.name}" with ${playlist.songs.length} song(s).`);
+  } catch (err) {
+    showQueueNote("Could not save: " + err.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function showQueueNote(text, isError = false) {
+  const note = dom.saveQueueNote;
+  note.textContent = text;
+  note.classList.toggle("is-error", isError);
+  note.hidden = false;
+  window.clearTimeout(note.hideTimer);
+  note.hideTimer = window.setTimeout(() => (note.hidden = true), 4000);
 }
 
 /* ---------------------------------------------------------------------
@@ -753,8 +879,8 @@ async function loadPlaylists() {
   renderPlaylists();
 }
 
-async function createPlaylist(name) {
-  const playlist = await api("POST", "/api/playlists", { name });
+async function createPlaylist(name, songIds = []) {
+  const playlist = await api("POST", "/api/playlists", { name, song_ids: songIds });
   state.playlists.push(playlist);
   renderPlaylists();
   return playlist;
@@ -1095,8 +1221,11 @@ dom.queueNowTitle.addEventListener("click", () => {
 });
 dom.clearQueue.addEventListener("click", () => {
   state.queue.length = 0;
-  renderQueue();
+  queueChanged();
 });
+dom.saveQueue.addEventListener("click", openSaveQueueForm);
+dom.cancelSaveQueue.addEventListener("click", closeSaveQueueForm);
+dom.saveQueueForm.addEventListener("submit", saveQueueAsPlaylist);
 
 // ---- Drawers ----
 dom.menuToggle.addEventListener("click", () => toggleDrawer("menu"));
@@ -1114,9 +1243,17 @@ window.setInterval(() => {
   const media = state.activeMedia;
   if (!media.paused && !media.ended) savePlaybackProgress();
 }, 5000);
-window.addEventListener("pagehide", () => savePlaybackProgress(true));
+window.addEventListener("pagehide", () => {
+  savePlaybackProgress(true);
+  flushQueueSave();
+});
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") savePlaybackProgress(true);
+  if (document.visibilityState === "hidden") {
+    savePlaybackProgress(true);
+    flushQueueSave();
+  } else {
+    loadQueue(); // pick up changes made on another device or tab meanwhile
+  }
 });
 window.addEventListener("popstate", () => {
   const song = new URLSearchParams(location.search).get("song");
@@ -1245,6 +1382,7 @@ buildLibraryIndex();
 setVideoWidth(state.videoWidth, false);
 decorateAllTiles();
 renderQueue();
+loadQueue();
 initPlaylists();
 
 // What to load when the page opens:

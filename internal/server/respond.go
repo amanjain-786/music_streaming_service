@@ -30,12 +30,18 @@ func (s *Server) writeJSON(w http.ResponseWriter, status int, value any) {
 // encodings, and a cross-site fetch() with a JSON content type is blocked by
 // the browser unless the server allows it with CORS (we don't).
 func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return readJSONLimit(w, r, dst, maxFormBytes)
+}
+
+// readJSONLimit is readJSON for the few endpoints that take lists (a queue,
+// a playlist's songs) and so need more than maxFormBytes.
+func readJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaType != "application/json" {
 		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields() // a typo in a field name is an error, not silently ignored
 	if err := decoder.Decode(dst); err != nil {

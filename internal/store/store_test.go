@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -62,7 +63,7 @@ func TestLegacyVersionedDatabaseIsUpgraded(t *testing.T) {
 	// later migrations, playlist_songs missing, version 2.
 	for _, statement := range []string{
 		`DROP TABLE playlist_songs`, `DROP TABLE refresh_tokens`, `DROP TABLE users`,
-		`DROP TABLE app_secrets`, `DROP TABLE song_streams`, `PRAGMA user_version = 2`,
+		`DROP TABLE app_secrets`, `DROP TABLE song_streams`, `DROP TABLE user_queue`, `PRAGMA user_version = 2`,
 	} {
 		if _, err := st.db.Exec(statement); err != nil {
 			t.Fatal(err)
@@ -180,7 +181,7 @@ func TestPlaylistsAreIsolatedPerUser(t *testing.T) {
 	song1 := insertSong(t, st, "a")
 	song2 := insertSong(t, st, "b")
 
-	id, err := st.CreatePlaylist(ctx, "alice", "Road trip")
+	id, err := st.CreatePlaylist(ctx, "alice", "Road trip", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,5 +220,74 @@ func TestPlaylistsAreIsolatedPerUser(t *testing.T) {
 	}
 	if leftover != 0 {
 		t.Fatalf("%d playlist_songs rows left after delete; want 0", leftover)
+	}
+}
+
+func TestQueueIsReplacedWholeAndPerUser(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	a, b, c := insertSong(t, st, "a"), insertSong(t, st, "b"), insertSong(t, st, "c")
+	alice, err := st.CreateUser(ctx, "alice", "hash", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := st.CreateUser(ctx, "bob", "hash", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if q, err := st.Queue(ctx, alice.ID); err != nil || len(q) != 0 {
+		t.Fatalf("new user's queue = %v, %v; want empty", q, err)
+	}
+	if err := st.ReplaceQueue(ctx, alice.ID, []int64{c, a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceQueue(ctx, bob.ID, []int64{b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceQueue(ctx, alice.ID, []int64{b, c}); err != nil { // replaces, doesn't append
+		t.Fatal(err)
+	}
+	if q, _ := st.Queue(ctx, alice.ID); fmt.Sprint(q) != fmt.Sprint([]int64{b, c}) {
+		t.Fatalf("alice's queue = %v; want [%d %d] in that order", q, b, c)
+	}
+
+	// An unknown song rejects the whole update; the old queue stays.
+	if err := st.ReplaceQueue(ctx, alice.ID, []int64{a, 9999}); !errors.Is(err, ErrUnknownSong) {
+		t.Fatalf("unknown song: %v; want ErrUnknownSong", err)
+	}
+	if q, _ := st.Queue(ctx, alice.ID); fmt.Sprint(q) != fmt.Sprint([]int64{b, c}) {
+		t.Fatalf("after a failed update the queue is %v; want it unchanged", q)
+	}
+
+	// Deleting a user deletes their queue (ON DELETE CASCADE), not others'.
+	if err := st.DeleteUser(ctx, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	st.DB().QueryRow(`SELECT COUNT(*) FROM user_queue`).Scan(&left)
+	if left != 1 {
+		t.Fatalf("%d queue rows left after deleting alice; want bob's 1", left)
+	}
+}
+
+func TestCreatePlaylistWithSongs(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	a, b := insertSong(t, st, "a"), insertSong(t, st, "b")
+
+	id, err := st.CreatePlaylist(ctx, "alice", "From queue", []int64{b, a, b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists, _ := st.Playlists(ctx, "alice")
+	if len(lists) != 1 || lists[0].ID != id || fmt.Sprint(lists[0].SongIDs) != fmt.Sprint([]int64{b, a}) {
+		t.Fatalf("playlists = %+v; want one with [%d %d] (repeat dropped)", lists, b, a)
+	}
+	if _, err := st.CreatePlaylist(ctx, "alice", "Broken", []int64{a, 9999}); !errors.Is(err, ErrUnknownSong) {
+		t.Fatalf("unknown song: %v; want ErrUnknownSong", err)
+	}
+	if lists, _ := st.Playlists(ctx, "alice"); len(lists) != 1 {
+		t.Fatalf("a failed create left %d playlists; want still 1", len(lists))
 	}
 }

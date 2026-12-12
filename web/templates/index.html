@@ -167,6 +167,14 @@
         <div class="queue-head">
           <h2>Queue</h2>
           <div class="queue-actions">
+            <button
+              id="saveQueue"
+              class="icon-btn"
+              type="button"
+              title="Save the playing song and the queue as a new playlist"
+            >
+              Save
+            </button>
             <button id="clearQueue" class="icon-btn" type="button">Clear</button>
             <button
               id="closeQueue"
@@ -178,6 +186,25 @@
             </button>
           </div>
         </div>
+
+        <!-- "Save as playlist": shown by the Save button -->
+        <form class="queue-save" id="saveQueueForm" hidden>
+          <input
+            id="saveQueueName"
+            class="search"
+            type="text"
+            maxlength="100"
+            placeholder="Playlist name"
+            autocomplete="off"
+            aria-label="Name for the new playlist"
+            required
+          />
+          <button class="icon-btn" type="submit">Save</button>
+          <button class="icon-btn" type="button" id="cancelSaveQueue" aria-label="Cancel">
+            ✕
+          </button>
+        </form>
+        <p class="queue-save-note" id="saveQueueNote" role="status" hidden></p>
 
         <div class="queue-label">Now playing</div>
         <div

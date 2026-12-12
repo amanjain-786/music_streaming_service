@@ -1026,3 +1026,25 @@ video {
     transition: none !important;
   }
 }
+
+/* "Save queue as playlist" */
+.queue-save {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.queue-save[hidden] {
+  display: none; /* display: flex above would otherwise beat the hidden attribute */
+}
+.queue-save input {
+  flex: 1;
+  min-width: 0;
+}
+.queue-save-note {
+  margin: -4px 0 12px;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.queue-save-note.is-error {
+  color: #fca5a5;
+}

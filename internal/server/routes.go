@@ -50,6 +50,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/plays", s.handleRecordPlay)
 	mux.HandleFunc("PUT /api/playback", s.handleSavePlayback)
 
+	// queue
+	mux.HandleFunc("GET /api/queue", s.handleGetQueue)
+	mux.HandleFunc("PUT /api/queue", s.handleSaveQueue)
+
 	// playlists
 	mux.HandleFunc("GET /api/playlists", s.handleListPlaylists)
 	mux.HandleFunc("POST /api/playlists", s.handleCreatePlaylist)

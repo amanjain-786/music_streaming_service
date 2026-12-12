@@ -61,7 +61,7 @@ Everything else happens in the app. Every user can change their password and sig
 
 - add users;
 - **pause** someone: they can sign in and browse but not play;
-- **remove** someone: deletes their playlists and history and signs them out on their next request;
+- **remove** someone: deletes their playlists, queue and history and signs them out on their next request;
 - reset someone's password;
 - promote someone to admin, or demote them.
 
@@ -126,6 +126,10 @@ The browser plays transcoded songs with hls.js. It gets a key only while logged 
 - Unavailable locations and their song IDs are retained so future playlists and queues can continue to reference stable IDs.
 
 Play counts and resume positions are keyed by stable song ID: `song_play_counts` stores global totals, `user_song_plays` stores each user's totals, and `user_playback_state` stores each user's last song and position. The reset command clears these records and drops the old path-based `plays`, `user_plays`, and `playback_state` tables. Normal server and scan startup do not migrate or clear play data. New timestamps use SQLite's `CURRENT_TIMESTAMP` format.
+
+## Queue and playlists
+
+Each user's queue ("up next") is saved on the server, so it survives a reload and shows up on their other devices; switching back to a tab picks up changes made elsewhere. The page saves the whole list (`PUT /api/queue`) shortly after each change. **Save** in the queue panel turns the playing song plus the queue into a new playlist with the name you give it.
 
 ## How sign-in works
 
