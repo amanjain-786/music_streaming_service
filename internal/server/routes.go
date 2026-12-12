@@ -61,7 +61,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/playlists/{id}/songs", s.handleAddToPlaylist)
 	mux.HandleFunc("DELETE /api/playlists/{id}/songs/{songId}", s.handleRemoveFromPlaylist)
 
-	return auth.Middleware(s.auth, isPublicPath, s.notFoundPage(mux))
+	return compressResponses(auth.Middleware(s.auth, isPublicPath, s.notFoundPage(mux)))
 }
 
 // isPublicPath lists what can be fetched without an access token.
@@ -71,26 +71,4 @@ func (s *Server) Handler() http.Handler {
 func isPublicPath(path string) bool {
 	return path == "/login" || path == "/favicon.svg" || path == "/api/auth/refresh" ||
 		strings.HasPrefix(path, "/static/") || strings.HasPrefix(path, "/hls/")
-}
-
-func (s *Server) staticHandler() http.Handler {
-	files := http.StripPrefix("/static/", http.FileServerFS(s.static))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Embedded files have no modification time, so the browser can't ask
-		// "has this changed?". no-cache means "check with the server every
-		// time"; the files are small. (Hashed file names will fix this later.)
-		// Vendored libraries have their version in the file name, so a given
-		// name never changes and can be cached for a year.
-		if strings.HasPrefix(r.URL.Path, "/static/vendor/") {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "no-cache")
-		}
-		files.ServeHTTP(w, r)
-	})
-}
-
-func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	http.ServeFileFS(w, r, s.static, "logo.svg")
 }

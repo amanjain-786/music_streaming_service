@@ -50,6 +50,9 @@ const dom = {
   queueFab: $("queueFab"),
   clearQueue: $("clearQueue"),
   saveQueue: $("saveQueue"),
+  dataSaver: $("dataSaver"),
+  dataUsed: $("dataUsed"),
+  quality: $("quality"),
   saveQueueForm: $("saveQueueForm"),
   saveQueueName: $("saveQueueName"),
   cancelSaveQueue: $("cancelSaveQueue"),
@@ -79,10 +82,14 @@ const MAX_VIDEO_WIDTH = 1200;
 const DEFAULT_VIDEO_WIDTH = 760;
 const AUDIO_PLAYER_WIDTH = 880;
 
+const DATA_SAVER_KEY = "dataSaver"; // localStorage key, see initialDataSaver()
+
 const state = {
   currentId: "", // song ID of the loaded song, as a string ("" = nothing yet)
   activeMedia: dom.audio, // whichever of <audio>/<video> is in use
   hls: null, // the hls.js player while an encrypted song is loaded
+  dataSaver: initialDataSaver(), // hold songs at the lowest level (64k)
+  bytesStreamed: 0, // HLS chunk bytes downloaded since the page opened
   scrubbing: false, // true while dragging the seek bar
   countArmed: false, // true until the play count for this song is sent
   videoWidth: loadSavedVideoWidth(),
@@ -96,6 +103,21 @@ const state = {
   pickerId: "", // song the "add to playlist" dialog is about
   pickerButton: null, // the ♪+ button that opened it (for the ✓ flash)
 };
+
+/*
+  Data saver is a setting of this device, not of the account (your phone on
+  mobile data and your laptop on wifi want different answers), so it lives in
+  localStorage. Until you choose, it follows the browser: on when the user
+  has asked the browser to save data ("Lite mode", saveData), or when the
+  connection is 2G-slow. navigator.connection is Chrome/Edge/Android only;
+  elsewhere the default is off.
+*/
+function initialDataSaver() {
+  const saved = localStorage.getItem(DATA_SAVER_KEY);
+  if (saved !== null) return saved === "1";
+  const connection = navigator.connection;
+  return Boolean(connection && (connection.saveData || /(^|-)2g$/.test(connection.effectiveType)));
+}
 
 function loadSavedVideoWidth() {
   const saved = Number(localStorage.getItem("videoPlayerWidth"));
@@ -429,6 +451,7 @@ function stopCurrentMedia() {
   dom.video.pause();
   if (state.currentId && state.activeMedia.src) savePlaybackProgress();
   destroyHls();
+  dom.quality.hidden = true;
   dom.audio.src = "";
   dom.video.src = "";
   delete dom.audio.dataset.songId;
@@ -451,13 +474,24 @@ function loadSource(media, id, startAt, startPaused) {
   media.dataset.songId = id; // which song this element is loaded with
 
   if (isHls(id) && window.Hls?.isSupported()) {
+    const ahead = bufferAhead();
     const hls = new Hls({
       startPosition: startAt > 0 ? startAt : -1, // -1 = from the start
-      // Buffer about 30s ahead: enough to ride out a slow patch without
-      // downloading the whole song up front.
-      maxBufferLength: 30,
+      // Buffer about 30s ahead (15s with data saver): enough to ride out a
+      // slow patch without downloading the whole song up front, so skipping
+      // a song wastes at most that much. Both settings are needed: hls.js
+      // treats maxBufferLength as a minimum and, for low bitrates like audio,
+      // keeps going up to maxMaxBufferLength (default 600s, a whole song).
+      maxBufferLength: ahead,
+      maxMaxBufferLength: ahead,
+      // Which level to start on: the lowest with data saver; otherwise let
+      // hls.js guess from its bandwidth estimate (-1) and adapt from there.
+      startLevel: state.dataSaver ? 0 : -1,
     });
     state.hls = hls;
+    hls.on(Hls.Events.MANIFEST_PARSED, () => applyDataSaver(hls));
+    hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => showQuality(hls.levels[data.level]));
+    hls.on(Hls.Events.FRAG_LOADED, (_event, data) => countBytes(data.frag.stats.loaded));
     hls.on(Hls.Events.ERROR, (_event, data) => {
       // hls.js retries small hiccups itself; "fatal" means it has given up
       // (an expired link, a removed account, a missing song).
@@ -478,12 +512,54 @@ function loadSource(media, id, startAt, startPaused) {
       { once: true },
     );
   }
+  showQuality(null, isVideo(id) ? "Video" : isHls(id) ? "Auto" : "Original");
   const nativeHls = isHls(id) && media.canPlayType("application/vnd.apple.mpegurl");
   if (isHls(id) && !nativeHls) {
     console.error("This browser can't play HLS");
     return;
   }
   media.src = nativeHls ? hlsUrl(id) : streamUrl(id);
+}
+
+/*
+  Data saver with hls.js:
+    autoLevelCapping = 0   adaptive bitrate may only choose level 0 (64k);
+                           -1 removes the cap again
+    nextLevel = 0          switch down at the next chunk, without waiting for
+                           the bandwidth estimate to decide
+  Levels are listed lowest first in our master playlist, so 0 is always 64k.
+*/
+function applyDataSaver(hls) {
+  hls.autoLevelCapping = state.dataSaver ? 0 : -1;
+  hls.config.maxBufferLength = hls.config.maxMaxBufferLength = bufferAhead();
+  if (state.dataSaver && hls.currentLevel > 0) hls.nextLevel = 0;
+  if (!state.dataSaver) hls.nextLevel = -1; // back to automatic
+}
+
+// Seconds of audio to keep downloaded ahead of the playhead.
+function bufferAhead() {
+  return state.dataSaver ? 15 : 30;
+}
+
+function setDataSaver(on) {
+  state.dataSaver = on;
+  dom.dataSaver.checked = on;
+  if (state.hls) applyDataSaver(state.hls);
+}
+
+// The badge next to the title: "64 kbps", "128 kbps"..., or a word for
+// non-HLS media. BANDWIDTH in our master playlist is kbps x 1100.
+function showQuality(level, text) {
+  if (level) text = Math.round(level.bitrate / 1100) + " kbps";
+  dom.quality.textContent = text;
+  dom.quality.hidden = false;
+  dom.quality.classList.toggle("is-saver", Boolean(level) && state.dataSaver);
+}
+
+function countBytes(bytes) {
+  state.bytesStreamed += bytes || 0;
+  dom.dataUsed.textContent =
+    "Streamed this session: " + (state.bytesStreamed / 1e6).toFixed(1) + " MB";
 }
 
 // Stop hls.js and let go of the element (also clears its src).
@@ -1384,6 +1460,16 @@ decorateAllTiles();
 renderQueue();
 loadQueue();
 initPlaylists();
+
+dom.dataSaver.checked = state.dataSaver;
+dom.dataSaver.addEventListener("change", () => {
+  localStorage.setItem(DATA_SAVER_KEY, dom.dataSaver.checked ? "1" : "0");
+  setDataSaver(dom.dataSaver.checked);
+});
+// Until the user picks a setting, follow the network as it changes.
+navigator.connection?.addEventListener("change", () => {
+  if (localStorage.getItem(DATA_SAVER_KEY) === null) setDataSaver(initialDataSaver());
+});
 
 // What to load when the page opens:
 //  - The URL names the same song as the saved resume point: this is a reload

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Baithak</title>
-    <link rel="stylesheet" href="/static/app.css" />
+    <link rel="stylesheet" href="{{asset "app.css"}}" />
   </head>
 
   <body data-account-status="{{.Me.Status}}">
@@ -279,6 +279,18 @@
         </form>
         <ul class="pl-list" id="playlistList"></ul>
       </div>
+      <!-- Data saver: a per-device setting, kept in localStorage -->
+      <div class="data-saver">
+        <label class="switch-row">
+          <input type="checkbox" id="dataSaver" />
+          <span class="switch" aria-hidden="true"></span>
+          <span class="switch-text">
+            <strong>Data saver</strong>
+            <small>Songs at 64 kbps, about 0.5 MB a minute. Videos aren't reduced.</small>
+          </span>
+        </label>
+        <div class="data-used" id="dataUsed">Streamed this session: 0 MB</div>
+      </div>
       <form class="menu-bottom" method="post" action="/logout">
         <div class="menu-user">
           Signed in as <strong>{{.Me.Username}}</strong>
@@ -350,6 +362,12 @@
           &gt;&gt;
         </button>
         <div class="player-title" id="playerTitle">Nothing playing</div>
+        <span
+          class="quality"
+          id="quality"
+          title="Quality of what's playing now"
+          hidden
+        ></span>
         <button
           class="icon-btn square"
           id="locateCurrent"
@@ -413,7 +431,7 @@
       <video id="video" preload="none" playsinline></video>
     </div>
 
-    <script src="/static/vendor/hls.light-1.7.5.min.js"></script>
-    <script src="/static/app.js"></script>
+    <script src="{{asset "vendor/hls.light-1.7.5.min.js"}}"></script>
+    <script src="{{asset "app.js"}}"></script>
   </body>
 </html>

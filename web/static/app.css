@@ -1048,3 +1048,79 @@ video {
 .queue-save-note.is-error {
   color: #fca5a5;
 }
+
+/* ---- Data saver switch (menu) and quality badge (player) ---- */
+.data-saver {
+  padding: 12px 16px 0;
+  border-top: 1px solid var(--line);
+}
+.switch-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.switch-row input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.switch {
+  flex: none;
+  position: relative;
+  width: 36px;
+  height: 20px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  transition: background 0.15s;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s, background 0.15s;
+}
+.switch-row input:checked + .switch {
+  background: var(--accent-deep);
+}
+.switch-row input:checked + .switch::after {
+  transform: translateX(16px);
+  background: var(--text);
+}
+.switch-row input:focus-visible + .switch {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.switch-text {
+  display: grid;
+  gap: 2px;
+  font-size: 0.86rem;
+}
+.switch-text small,
+.data-used {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.data-used {
+  margin: 8px 0 0;
+}
+.quality {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+.quality.is-saver {
+  color: var(--accent);
+  border-color: var(--accent);
+}

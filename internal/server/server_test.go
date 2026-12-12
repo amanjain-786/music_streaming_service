@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -870,5 +871,105 @@ func TestRemovingAUserDeletesTheirQueue(t *testing.T) {
 	app.do(root, "DELETE", fmt.Sprintf("/api/admin/users/%d", app.ids["alice"]), nil)
 	if q, err := app.store.Queue(context.Background(), app.ids["alice"]); err != nil || len(q) != 0 {
 		t.Fatalf("removed user's queue = %v, %v; want gone", q, err)
+	}
+}
+
+// get sends a GET with extra headers and the session's cookies.
+func (a *testApp) get(s session, target string, headers map[string]string) *httptest.ResponseRecorder {
+	a.t.Helper()
+	req := httptest.NewRequest("GET", target, nil)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	for _, c := range s {
+		if c.MaxAge >= 0 && c.Value != "" {
+			req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+		}
+	}
+	rec := httptest.NewRecorder()
+	a.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func gunzip(t *testing.T, body []byte) string {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("not gzip: %v", err)
+	}
+	out, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func TestResponsesAreCompressed(t *testing.T) {
+	app := newTestApp(t)
+	alice := app.mustLogin("alice")
+	gz := map[string]string{"Accept-Encoding": "gzip, deflate, br"}
+
+	page := app.get(alice, "/", gz)
+	if page.Header().Get("Content-Encoding") != "gzip" || !strings.Contains(page.Header().Get("Vary"), "Accept-Encoding") {
+		t.Fatalf("page headers: %v", page.Header())
+	}
+	if html := gunzip(t, page.Body.Bytes()); !strings.Contains(html, "<html") {
+		t.Fatal("compressed page doesn't decompress to HTML")
+	}
+	if plain := app.get(alice, "/", nil); plain.Header().Get("Content-Encoding") != "" || !strings.Contains(plain.Body.String(), "<html") {
+		t.Fatal("a client without gzip got a compressed page")
+	}
+	if rec := app.get(alice, "/api/playlists", gz); rec.Header().Get("Content-Encoding") != "gzip" || gunzip(t, rec.Body.Bytes()) != "[]\n" {
+		t.Fatalf("JSON: %q", rec.Header().Get("Content-Encoding"))
+	}
+
+	// Media is never gzipped: it's already compressed, and Range must keep working.
+	fileURL := app.do(alice, "GET", fmt.Sprintf("/api/songs/%d/stream", app.songID), nil).Header().Get("Location")
+	if rec := app.get(alice, fileURL, gz); rec.Header().Get("Content-Encoding") != "" || rec.Body.String() != "fake mp3 bytes" {
+		t.Fatalf("media file was compressed: %q", rec.Header().Get("Content-Encoding"))
+	}
+	ranged := app.get(alice, fileURL, map[string]string{"Accept-Encoding": "gzip", "Range": "bytes=5-7"})
+	if ranged.Code != http.StatusPartialContent || ranged.Body.String() != "mp3" {
+		t.Fatalf("range with gzip accepted: %d %q", ranged.Code, ranged.Body.String())
+	}
+	if rec := app.do(alice, "PUT", "/api/queue", map[string]any{"song_ids": []int64{}}); rec.Header().Get("Content-Encoding") != "" {
+		t.Fatal("204 response got a Content-Encoding")
+	}
+}
+
+func TestStaticFilesAreHashedAndCached(t *testing.T) {
+	app := newTestApp(t)
+	alice := app.mustLogin("alice")
+	page := app.get(alice, "/", nil).Body.String()
+
+	start := strings.Index(page, "/static/app.js?v=")
+	if start < 0 {
+		t.Fatal("page doesn't link app.js with a version hash")
+	}
+	url := page[start : start+strings.Index(page[start:], `"`)]
+
+	rec := app.get(nil, url, map[string]string{"Accept-Encoding": "gzip"})
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" ||
+		rec.Header().Get("Content-Encoding") != "gzip" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") {
+		t.Fatalf("hashed asset: %d %v", rec.Code, rec.Header())
+	}
+	if js := gunzip(t, rec.Body.Bytes()); !strings.Contains(js, "function playTrack") {
+		t.Fatal("pre-compressed app.js doesn't decompress to the script")
+	}
+
+	// Without the hash (or with an old one): cacheable only after checking.
+	plain := app.get(nil, "/static/app.js?v=old", nil)
+	etag := plain.Header().Get("ETag")
+	if plain.Header().Get("Cache-Control") != "no-cache" || etag == "" || plain.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("unversioned asset: %v", plain.Header())
+	}
+	if rec := app.get(nil, "/static/app.js", map[string]string{"If-None-Match": etag}); rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
+		t.Fatalf("revalidation: %d with %d bytes; want 304 and empty", rec.Code, rec.Body.Len())
+	}
+	if rec := app.get(nil, "/static/nope.js", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing asset: %d", rec.Code)
+	}
+	if rec := app.get(nil, "/favicon.svg", nil); rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/svg+xml" {
+		t.Fatalf("favicon: %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
 }

@@ -44,19 +44,25 @@ type Server struct {
 	mediaRoots   []string
 	hlsDir       string
 	templates    *template.Template
-	static       fs.FS
+	assets       assets // static files, hashed and pre-compressed
 	log          *slog.Logger
 }
 
 // New builds a Server. Templates are parsed once here rather than on every request.
 func New(st *store.Store, authService *auth.Service, cfg Config, logger *slog.Logger) (*Server, error) {
-	templates, err := template.ParseFS(web.FS, "templates/*.html")
-	if err != nil {
-		return nil, fmt.Errorf("parse templates: %w", err)
-	}
 	static, err := fs.Sub(web.FS, "static")
 	if err != nil {
 		return nil, err
+	}
+	files, err := loadAssets(static)
+	if err != nil {
+		return nil, fmt.Errorf("load static files: %w", err)
+	}
+	// {{asset "app.js"}} in a template becomes /static/app.js?v=<hash>.
+	templates, err := template.New("").Funcs(template.FuncMap{"asset": files.URL}).
+		ParseFS(web.FS, "templates/*.html")
+	if err != nil {
+		return nil, fmt.Errorf("parse templates: %w", err)
 	}
 	// A separate secret from the one that signs login tokens: each key has
 	// one job, so leaking or rotating one doesn't affect the other.
@@ -73,7 +79,7 @@ func New(st *store.Store, authService *auth.Service, cfg Config, logger *slog.Lo
 		mediaRoots:   cfg.MediaRoots,
 		hlsDir:       cfg.HLSDir,
 		templates:    templates,
-		static:       static,
+		assets:       files,
 		log:          logger,
 	}, nil
 }

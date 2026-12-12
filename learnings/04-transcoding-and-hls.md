@@ -396,7 +396,7 @@ We vendor the **light** build (`web/static/vendor/hls.light-1.7.5.min.js`, ~390 
 ### What changed in `app.js`
 - Each song row carries `data-stream="hls"` or `"file"`, decided by the server.
 - `loadSource()`: for HLS songs, `new Hls({startPosition, maxBufferLength: 30})` → `attachMedia` → `loadSource(master.m3u8)`. **Resume** works through `startPosition`, so hls.js starts downloading at the right chunk instead of from 0:00. For files, nothing changes.
-- `maxBufferLength: 30` means it buffers about 30 s ahead, then fetches as it plays. That's why the network tab shows chunks arriving steadily, not the whole song at once. It also wastes less data when you skip.
+- `maxBufferLength: 30` was *meant* to buffer about 30 s ahead. **Correction, found in Phase 5:** on its own it doesn't. hls.js treats it as a minimum, and for low bitrates like audio it keeps buffering up to `maxMaxBufferLength` (600 s by default), so this phase actually downloaded the whole song within seconds. Phase 5 sets both values (30 s, or 15 s with data saver), and the browser test confirmed chunks now arrive steadily as the song plays. See `07-low-data-mode.md`.
 - `destroyHls()` runs before switching songs, otherwise the old player keeps downloading.
 - **Errors:** hls.js retries small hiccups itself and only reports `fatal` errors, which go to the same `handleMediaError` as in Phase 3a. That function asks `/api/me` (which refreshes the login, reloads a paused account, or sends a removed one to login), then reloads the song **once** from where it stopped with fresh links. This is what makes the 1-hour token invisible to you.
 

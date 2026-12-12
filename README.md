@@ -131,6 +131,12 @@ Play counts and resume positions are keyed by stable song ID: `song_play_counts`
 
 Each user's queue ("up next") is saved on the server, so it survives a reload and shows up on their other devices; switching back to a tab picks up changes made elsewhere. The page saves the whole list (`PUT /api/queue`) shortly after each change. **Save** in the queue panel turns the playing song plus the queue into a new playlist with the name you give it.
 
+## Low-data mode
+
+**Data saver** in the menu holds songs at 64 kbps (about 0.5 MB a minute). It's a per-device setting, kept in the browser, and turns on by itself when the browser reports a "save data" preference or a 2G connection. Without it, hls.js picks the quality from the measured connection speed. A badge next to the title shows the current quality, and the menu shows how much has been streamed this session. The player buffers 30 s ahead (15 s with data saver).
+
+Pages, JSON and playlists are gzipped. Static files are compressed once at startup and linked by content hash (`/static/app.js?v=<hash>`), so browsers cache them until they change. Media is never gzipped because it's already compressed. See `learnings/07-low-data-mode.md`.
+
 ## How sign-in works
 
 Signing in sets two HttpOnly, SameSite=Strict cookies, so page scripts can never read them:

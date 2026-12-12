@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Sign in | Baithak</title>
-    <link rel="stylesheet" href="/static/forms.css" />
+    <link rel="stylesheet" href="{{asset "forms.css"}}" />
     <!-- Hide the form until login.js has checked for a saved session. -->
     <script>document.documentElement.classList.add("checking");</script>
   </head>
@@ -26,6 +26,6 @@
       <input id="next" name="next" type="hidden" value="{{.Next}}" />
       <button type="submit">Continue</button>
     </form>
-    <script src="/static/login.js"></script>
+    <script src="{{asset "login.js"}}"></script>
   </body>
 </html>
