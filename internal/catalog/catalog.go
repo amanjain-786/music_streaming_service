@@ -46,7 +46,14 @@ type discoveredFile struct {
 	changed     bool
 }
 
-func EnsureSchema(ctx context.Context, db *sql.DB) error {
+// Execer is satisfied by both *sql.DB and *sql.Tx, so the schema can be
+// created inside a migration transaction as well as directly.
+type Execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// EnsureSchema creates the catalog tables if they do not exist yet.
+func EnsureSchema(ctx context.Context, db Execer) error {
 	_, err := db.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS songs (
 			id           INTEGER PRIMARY KEY,
@@ -359,11 +366,3 @@ func ListAvailable(ctx context.Context, db *sql.DB) ([]Media, error) {
 	return media, nil
 }
 
-func IsMediaFile(filename string) bool {
-	switch strings.ToLower(filepath.Ext(filename)) {
-	case ".mp3", ".flac", ".wav", ".m4a", ".aac", ".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".wmv", ".flv", ".3gp":
-		return true
-	default:
-		return false
-	}
-}

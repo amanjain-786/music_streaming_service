@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Baithak</title>
+    <link rel="stylesheet" href="/static/app.css" />
+  </head>
+
+  <body>
+    <!-- ===================== TOP BAR ===================== -->
+    <header class="topbar">
+      <div>
+        <h1>Welcome to Baithak</h1>
+        <p class="lead">Newest files first. The top row fills in as you play.</p>
+      </div>
+      <button
+        id="menuToggle"
+        class="icon-btn square"
+        type="button"
+        aria-label="Open menu"
+        aria-expanded="false"
+        aria-controls="menuDrawer"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          width="20"
+          height="20"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <path d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      </button>
+    </header>
+
+    <!-- ===================== MAIN LAYOUT ===================== -->
+    <div class="layout">
+      <main class="wrap">
+        {{if .Resume}}
+        <div
+          id="savedPlaybackState"
+          data-file="{{.Resume.RelPath}}"
+          data-title="{{.Resume.Title}}"
+          data-position="{{printf "%.3f" .Resume.Position}}"
+          hidden
+        ></div>
+        {{end}}
+
+        <section>
+          <div class="section-head"><h2>Most played ( By You )</h2></div>
+          <div class="strip" id="mostPlayed">
+            {{if .MostPlayed}} {{range .MostPlayed}}
+            <article
+              class="tile"
+              data-song-id="{{.ID}}"
+              data-file="{{.RelPath}}"
+              data-title="{{.Title}}"
+              title="{{.Title}}"
+            >
+              <div class="tile-copy">
+                <div class="tile-title">
+                  <span class="tile-title-text">{{.Title}}</span>
+                </div>
+                <div class="meta">
+                  <span class="play-count">{{.PlayCount}}</span>
+                  plays by you
+                </div>
+              </div>
+            </article>
+            {{end}} {{else}}
+            <p class="empty">Play a song and it will show up here.</p>
+            {{end}}
+          </div>
+        </section>
+
+        <section>
+          <div class="section-head">
+            <h2>All songs</h2>
+            <div class="library-tools">
+              <input
+                id="search"
+                class="search"
+                type="search"
+                placeholder="Search songs"
+                autocomplete="off"
+              />
+              <select
+                id="mediaFilter"
+                class="search media-filter"
+                aria-label="Filter by media type"
+              >
+                <option value="all">All media</option>
+                <option value="audio">Audio</option>
+                <option value="video">Video</option>
+              </select>
+              <div class="view-toggle" role="group" aria-label="Library view">
+                <button id="listView" type="button" aria-pressed="true">
+                  List
+                </button>
+                <button id="gridView" type="button" aria-pressed="false">
+                  Grid
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="library" id="allSongs">
+            {{if .Songs}} {{range .Songs}}
+            <button
+              class="track"
+              type="button"
+              data-song-id="{{.ID}}"
+              data-file="{{.RelPath}}"
+              data-title="{{.Title}}"
+              data-folder="{{.Folder}}"
+              title="{{.Title}}"
+            >
+              <span class="play-btn" aria-hidden="true">▶</span>
+              <span class="track-copy">
+                <span class="track-title">{{.Title}}</span>
+                <span class="meta">
+                  {{if .Folder}}{{.Folder}} · {{end}}{{.AddedLabel}} ·
+                  <span class="play-count">{{.PlayCount}}</span> plays
+                </span>
+              </span>
+              <span class="track-actions">
+                <span
+                  class="playlist-btn"
+                  role="button"
+                  tabindex="0"
+                  title="Add to playlist"
+                  aria-label="Add {{.Title}} to playlist"
+                  >♪+</span
+                >
+                <span
+                  class="queue-btn"
+                  role="button"
+                  tabindex="0"
+                  title="Add to queue"
+                  aria-label="Add {{.Title}} to queue"
+                  >+</span
+                >
+              </span>
+            </button>
+            {{end}} {{else}}
+            <p class="empty">No audio files found in the music folder.</p>
+            {{end}}
+          </div>
+        </section>
+      </main>
+
+      <!-- Queue: right column on desktop, left drawer on small screens -->
+      <aside class="queue-panel" id="queuePanel" aria-label="Queue">
+        <div class="queue-head">
+          <h2>Queue</h2>
+          <div class="queue-actions">
+            <button id="clearQueue" class="icon-btn" type="button">Clear</button>
+            <button
+              id="closeQueue"
+              class="icon-btn queue-close"
+              type="button"
+              aria-label="Close queue"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        <div class="queue-label">Now playing</div>
+        <div
+          id="queueNowTitle"
+          class="queue-now-title"
+          title="Show in list"
+        >
+          Nothing playing
+        </div>
+
+        <div class="queue-label">Up next</div>
+        <ol id="queueList" class="queue-list"></ol>
+      </aside>
+    </div>
+
+    <!-- ===================== FLOATING QUEUE BUTTON (small screens) ===================== -->
+    <button
+      id="queueFab"
+      class="queue-fab"
+      type="button"
+      aria-label="Open queue"
+      aria-expanded="false"
+      aria-controls="queuePanel"
+    >
+      <svg
+        viewBox="0 0 24 24"
+        width="18"
+        height="18"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        aria-hidden="true"
+      >
+        <path d="M4 6h12M4 12h12M4 18h8M19 14v6M16 17h6" />
+      </svg>
+      <span class="badge" id="queueCount">0</span>
+    </button>
+
+    <!-- ===================== BACKDROP + MENU DRAWER ===================== -->
+    <div class="backdrop" id="backdrop"></div>
+
+    <nav
+      class="menu-drawer"
+      id="menuDrawer"
+      aria-label="Main menu"
+    >
+      <div class="menu-top">
+        <span class="app-name">Baithak</span>
+        <button
+          id="closeMenu"
+          class="icon-btn square"
+          type="button"
+          aria-label="Close menu"
+        >
+          ✕
+        </button>
+      </div>
+      <div class="menu-body">
+        <div class="pl-header"><h2>Playlists</h2></div>
+        <form class="pl-form" id="newPlaylistForm">
+          <input
+            id="newPlaylistName"
+            class="search"
+            type="text"
+            maxlength="100"
+            placeholder="New playlist name"
+            autocomplete="off"
+            aria-label="New playlist name"
+          />
+          <button class="icon-btn" type="submit">Create</button>
+        </form>
+        <ul class="pl-list" id="playlistList"></ul>
+      </div>
+      <form class="menu-bottom" method="post" action="/logout">
+        <button class="logout-btn" type="submit">Log out</button>
+      </form>
+    </nav>
+
+    <!-- ===================== ADD-TO-PLAYLIST DIALOG ===================== -->
+    <dialog class="picker" id="playlistPicker" aria-label="Add to playlist">
+      <div class="picker-head">
+        <h2>Add to playlist</h2>
+        <button
+          id="closePicker"
+          class="icon-btn square"
+          type="button"
+          aria-label="Close"
+        >
+          ✕
+        </button>
+      </div>
+      <ul class="picker-list" id="pickerList"></ul>
+      <form class="pl-form" id="pickerNewForm">
+        <input
+          id="pickerNewName"
+          class="search"
+          type="text"
+          maxlength="100"
+          placeholder="New playlist name"
+          autocomplete="off"
+          aria-label="New playlist name"
+        />
+        <button class="icon-btn" type="submit">Create &amp; add</button>
+      </form>
+    </dialog>
+
+    <!-- ===================== BOTTOM PLAYER ===================== -->
+    <div class="player" id="player">
+      <div class="player-row">
+        <button
+          class="icon-btn"
+          id="previousTrack"
+          type="button"
+          aria-label="Previous track"
+          title="Previous track"
+        >
+          &lt;&lt;
+        </button>
+        <button
+          class="transport"
+          id="playPause"
+          type="button"
+          aria-label="Play or pause"
+        >
+          ▶
+        </button>
+        <button
+          class="icon-btn"
+          id="nextTrack"
+          type="button"
+          aria-label="Next track"
+          title="Next track"
+        >
+          &gt;&gt;
+        </button>
+        <div class="player-title" id="playerTitle">Nothing playing</div>
+        <button
+          class="icon-btn square"
+          id="locateCurrent"
+          type="button"
+          aria-label="Scroll to current song in list"
+          title="Show in list"
+          disabled
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="7" />
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+            <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+          </svg>
+        </button>
+        <input
+          class="volume"
+          id="volume"
+          type="range"
+          min="0"
+          max="1"
+          step="0.01"
+          value="1"
+          aria-label="Volume"
+        />
+      </div>
+      <div class="seek-row">
+        <span class="time" id="curTime">0:00</span>
+        <input
+          id="scrub"
+          type="range"
+          min="0"
+          max="0"
+          step="0.1"
+          value="0"
+          aria-label="Position"
+        />
+        <span class="time end" id="durTime">0:00</span>
+      </div>
+      <label class="video-size-control" for="videoSize">
+        <span>Video width</span>
+        <input
+          id="videoSize"
+          type="range"
+          min="320"
+          max="1200"
+          step="20"
+          value="760"
+        />
+        <output id="videoSizeValue" for="videoSize">760 px</output>
+      </label>
+      <audio id="audio" preload="none"></audio>
+      <video id="video" preload="none" playsinline></video>
+    </div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,967 @@
+/* =====================================================================
+   1. BASE: variables, reset, page background
+   ===================================================================== */
+:root {
+  --bg: #090d16;
+  --surface: #121a2b;
+  --surface-2: #1a2438;
+  --line: rgba(148, 163, 184, 0.16);
+  --text: #f8fafc;
+  --muted: #94a3b8;
+  --accent: #7dd3fc;
+  --accent-deep: #0284c7;
+
+  --queue-width: 320px;
+  --drawer-width: min(320px, 88vw);
+
+  /* stacking order, lowest to highest */
+  --z-player: 5;
+  --z-fab: 6;
+  --z-backdrop: 20;
+  --z-drawer: 30;
+}
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  margin: 0;
+  padding: 28px 20px 168px; /* bottom space keeps content clear of the player */
+  font-family: "Segoe UI", sans-serif;
+  background:
+    radial-gradient(
+      900px 420px at 10% -10%,
+      rgba(14, 165, 233, 0.18),
+      transparent 60%
+    ),
+    var(--bg);
+  color: var(--text);
+}
+h1 {
+  margin: 0;
+  font-size: 1.7rem;
+  letter-spacing: -0.04em;
+}
+h2 {
+  margin: 0;
+  font-size: 0.78rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+section {
+  margin-top: 32px;
+}
+.lead {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+.meta {
+  color: var(--muted);
+  font-size: 0.78rem;
+  margin-top: 3px;
+}
+.empty {
+  color: var(--muted);
+  padding: 8px 2px 0;
+}
+input[type="range"] {
+  accent-color: var(--accent);
+}
+audio,
+video {
+  display: none;
+}
+
+/* =====================================================================
+   2. SHARED BUTTONS
+   ===================================================================== */
+.icon-btn,
+.transport {
+  border: 0;
+  background: var(--text);
+  color: #082f49;
+  border-radius: 999px;
+  cursor: pointer;
+  font-weight: 700;
+}
+.icon-btn {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--line);
+  padding: 8px 10px;
+}
+.icon-btn.square {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+}
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.transport {
+  width: 42px;
+  height: 42px;
+  font-size: 0.95rem;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* =====================================================================
+   3. TOP BAR (title + hamburger)
+   ===================================================================== */
+.topbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 4px;
+}
+
+/* =====================================================================
+   4. PAGE LAYOUT (library on the left, queue on the right)
+   ===================================================================== */
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--queue-width);
+  gap: 24px;
+  align-items: start;
+}
+.layout > .wrap {
+  min-width: 0;
+}
+
+/* =====================================================================
+   5. MOST PLAYED STRIP (tiles)
+   ===================================================================== */
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+.strip {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  scroll-snap-type: x proximity;
+}
+.tile {
+  flex: 0 0 180px;
+  width: 180px;
+  height: 180px;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 18px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.04), transparent 40%),
+    var(--surface);
+  border: 1px solid var(--line);
+}
+.tile.is-active {
+  border-color: rgba(125, 211, 252, 0.7);
+}
+.tile-thumb {
+  position: relative;
+  width: 100%;
+  height: 112px;
+  flex: 0 0 112px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: linear-gradient(
+    135deg,
+    rgba(125, 211, 252, 0.28),
+    rgba(2, 132, 199, 0.16)
+  );
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+.thumb-label {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 2rem;
+  font-weight: 700;
+  color: white;
+  background: radial-gradient(
+    circle at 20% 20%,
+    rgba(125, 211, 252, 0.32),
+    rgba(2, 132, 199, 0.65)
+  );
+}
+.tile-copy {
+  min-width: 0;
+  height: 32px;
+  flex: 0 0 32px;
+}
+.tile-title {
+  height: 18px;
+  font-weight: 600;
+}
+.tile-title-text {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tile-copy .meta {
+  height: 14px;
+  margin-top: 0;
+  line-height: 14px;
+}
+
+/* round play buttons (tile "disc" and list-row button) */
+.disc,
+.play-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 0;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  font-weight: 700;
+}
+.disc {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  background: rgba(8, 47, 73, 0.78);
+  color: white;
+  font-size: 0.9rem;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
+}
+.play-btn {
+  width: 36px;
+  height: 36px;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--line);
+  font-size: 0.78rem;
+}
+.track.is-active .play-btn,
+.tile.is-active .disc {
+  box-shadow: 0 0 0 3px rgba(125, 211, 252, 0.2);
+}
+
+/* =====================================================================
+   6. ALL SONGS LIBRARY (list view + grid view)
+   ===================================================================== */
+.search {
+  width: min(280px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 10px 14px;
+  outline: none;
+}
+.search:focus {
+  border-color: var(--accent);
+}
+.media-filter {
+  width: 132px;
+  flex: 0 0 132px;
+}
+.library-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.view-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.view-toggle button {
+  min-width: 52px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.82rem;
+}
+.view-toggle button[aria-pressed="true"] {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.library {
+  background: rgba(18, 26, 43, 0.86);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  overflow: hidden;
+}
+.library .empty {
+  padding: 28px 16px;
+}
+
+/* one song row (list view) */
+.track {
+  position: relative;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 11px 16px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  cursor: pointer;
+}
+.track:last-child {
+  border-bottom: 0;
+}
+.track:hover,
+.track.is-active {
+  background: var(--surface-2);
+}
+.track-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.track-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.track .queue-btn,
+.track .playlist-btn {
+  min-width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+}
+.track .playlist-btn {
+  padding: 0 6px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.track .queue-btn:hover,
+.track .playlist-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+.track.is-located {
+  animation: locate-flash 1.8s ease;
+}
+@keyframes locate-flash {
+  0%,
+  60% {
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.6);
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+/* grid view overrides */
+.track-cover {
+  display: none; /* only used in grid view */
+}
+.library.is-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  padding: 12px;
+  background: transparent;
+  border: 0;
+  overflow: visible;
+}
+.library.is-grid .track {
+  display: flex;
+  min-width: 0;
+  aspect-ratio: 1 / 1;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.library.is-grid .track-cover {
+  position: absolute;
+  inset: 12px 12px 76px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 9px;
+  background: linear-gradient(
+    135deg,
+    rgba(125, 211, 252, 0.3),
+    rgba(2, 132, 199, 0.14)
+  );
+  color: white;
+}
+.track-cover-initial {
+  font-size: 3rem;
+  font-weight: 700;
+}
+.track-cover-kind {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.library.is-grid .track > .play-btn {
+  position: absolute;
+  z-index: 1;
+  top: 20px;
+  left: 20px;
+  background: rgba(8, 47, 73, 0.82);
+}
+.library.is-grid .track-copy {
+  z-index: 1;
+  width: 100%;
+  min-width: 0;
+  padding-top: 70px;
+}
+.library.is-grid .track-title {
+  display: block;
+}
+.library.is-grid .track-title,
+.library.is-grid .track .meta {
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.65);
+}
+.library.is-grid .track .track-actions {
+  position: absolute;
+  z-index: 1;
+  right: 8px;
+  bottom: 8px;
+}
+
+/* =====================================================================
+   7. QUEUE PANEL
+      Desktop: sticky column on the right.
+      Small screens: slides in from the left (see section 10).
+   ===================================================================== */
+.queue-panel {
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  padding: 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.queue-head h2 {
+  font-size: 1.1rem;
+}
+.queue-actions {
+  display: flex;
+  gap: 6px;
+}
+.queue-close {
+  display: none; /* only shown on small screens */
+}
+.queue-label {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.6;
+  margin: 12px 0 6px;
+}
+.queue-now-title {
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.queue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.queue-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+}
+.queue-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.queue-item-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+}
+.queue-item-play,
+.queue-item-remove {
+  flex: none;
+  background: none;
+  border: 0;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.queue-item-remove {
+  font-size: 16px;
+}
+.queue-item-play:hover,
+.queue-item-remove:hover {
+  opacity: 1;
+}
+.queue-empty {
+  opacity: 0.6;
+  padding: 8px;
+}
+
+/* floating "open queue" button, hidden on desktop */
+.queue-fab {
+  display: none;
+  position: fixed;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: var(--z-fab);
+  align-items: center;
+  gap: 6px;
+  padding: 12px 10px 12px 12px;
+  border: 1px solid var(--line);
+  border-right: 0;
+  border-radius: 14px 0 0 14px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.queue-fab .badge {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #082f49;
+  font-size: 0.72rem;
+  text-align: center;
+}
+
+/* =====================================================================
+   8. SHARED DRAWER PIECES (backdrop + menu drawer)
+   ===================================================================== */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+  z-index: var(--z-backdrop);
+}
+.backdrop.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* menu drawer: slides in from the right, app name on top, log out at the bottom */
+.menu-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--drawer-width);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.4);
+  z-index: var(--z-drawer);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition:
+    transform 0.25s ease,
+    visibility 0s linear 0.25s;
+}
+.menu-drawer.is-open {
+  transform: none;
+  visibility: visible;
+  transition:
+    transform 0.25s ease,
+    visibility 0s;
+}
+.menu-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.app-name {
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.menu-body {
+  flex: 1; /* empty space: pushes log out to the bottom, room for future links */
+  overflow-y: auto;
+  padding: 16px;
+}
+.menu-bottom {
+  margin: 0;
+  padding: 16px calc(16px) calc(16px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line);
+}
+.logout-btn {
+  width: 100%;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.logout-btn:hover {
+  border-color: var(--accent);
+}
+
+/* =====================================================================
+   8b. PLAYLISTS (list in the menu drawer + "add to playlist" dialog)
+   ===================================================================== */
+.pl-header {
+  margin-bottom: 10px;
+}
+.pl-form {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.pl-form .search {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  padding: 8px 12px;
+}
+.pl-list,
+.pl-songs,
+.picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pl-head,
+.pl-song {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pl-name,
+.pl-song-title {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 4px;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pl-name {
+  font-weight: 600;
+}
+.pl-song-title {
+  font-size: 0.88rem;
+}
+.pl-song-title:hover {
+  color: var(--accent);
+}
+.pl-count {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.pl-action {
+  flex: none;
+  padding: 6px;
+  background: none;
+  border: 0;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.pl-action:hover:not(:disabled) {
+  opacity: 1;
+}
+.pl-action:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+.pl-songs {
+  margin: 0 0 8px 12px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+.pl-empty {
+  padding: 6px 4px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.picker {
+  width: min(360px, 92vw);
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+}
+.picker::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+.picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.picker-list {
+  max-height: 40vh;
+  overflow-y: auto;
+  margin-bottom: 12px;
+}
+.picker-item {
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.picker-item:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+.picker-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* =====================================================================
+   9. BOTTOM PLAYER
+   ===================================================================== */
+.player {
+  display: none;
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: min(var(--player-width, 880px), calc(100% - 24px));
+  padding: 14px 16px 12px;
+  border-radius: 20px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+  z-index: var(--z-player);
+}
+.player.is-open {
+  display: block;
+}
+.player-row,
+.seek-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.seek-row {
+  margin-top: 10px;
+}
+.player-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.time {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  width: 40px;
+}
+.time.end {
+  text-align: right;
+}
+#scrub {
+  flex: 1;
+  width: 100%;
+}
+.volume {
+  width: 88px;
+}
+.video-size-control {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.player.is-video .video-size-control {
+  display: flex;
+}
+.video-size-control input {
+  flex: 1;
+  min-width: 0;
+}
+.video-size-control output {
+  width: 58px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.player.is-video video {
+  display: block;
+  width: 100%;
+  max-height: min(65vh, 640px);
+  object-fit: contain;
+  background: #000;
+  border-radius: 12px;
+  margin-top: 8px;
+}
+
+/* =====================================================================
+   10. RESPONSIVE
+   ===================================================================== */
+
+/* Tablet and phone: the queue leaves the page and becomes a left drawer */
+@media (max-width: 900px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+
+  .queue-panel {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: var(--drawer-width);
+    max-height: none;
+    border-radius: 16px 0 0 16px;
+    border-right: 0;
+    background: var(--surface);
+    box-shadow: -16px 0 40px rgba(0, 0, 0, 0.4);
+    padding-top: calc(16px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    z-index: var(--z-drawer);
+    transform: translateX(100%);
+    visibility: hidden;
+    transition:
+      transform 0.25s ease,
+      visibility 0s linear 0.25s;
+  }
+  .queue-panel.is-open {
+    transform: none;
+    visibility: visible;
+    transition:
+      transform 0.25s ease,
+      visibility 0s;
+  }
+  .queue-list {
+    max-height: none;
+  }
+  .queue-close {
+    display: inline-flex;
+  }
+  .queue-fab {
+    display: inline-flex;
+  }
+}
+
+/* Phone */
+@media (max-width: 680px) {
+  body {
+    padding: 20px 14px 168px;
+  }
+  .section-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .search {
+    width: 100%;
+  }
+  .library-tools {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .library-tools .search:not(.media-filter) {
+    flex: 1 1 140px;
+    min-width: 140px;
+  }
+  .volume {
+    width: 64px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .menu-drawer,
+  .queue-panel,
+  .backdrop {
+    transition: none !important;
+  }
+}
