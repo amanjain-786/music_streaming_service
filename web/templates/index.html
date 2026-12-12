@@ -338,6 +338,7 @@
         <dt><kbd>R</kbd></dt><dd>Repeat: off → all → one</dd>
         <dt><kbd>/</kbd></dt><dd>Search songs</dd>
         <dt><kbd>Q</kbd></dt><dd>Open / close the queue</dd>
+        <dt><kbd>F</kbd></dt><dd>Open / close the Now playing screen</dd>
         <dt><kbd>?</kbd></dt><dd>This list</dd>
       </dl>
     </dialog>
@@ -372,6 +373,65 @@
         <button class="icon-btn" type="submit">Create &amp; add</button>
       </form>
     </dialog>
+
+    <!-- ===================== NOW PLAYING (button in the player bar, or F) ===================== -->
+    <section
+      class="now-playing"
+      id="nowPlaying"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Now playing"
+      hidden
+    >
+      <div class="np-head">
+        <button class="icon-btn square" id="closeNowPlaying" type="button" aria-label="Close" title="Close (Esc)">
+          ✕
+        </button>
+        <span class="np-kicker">Now playing</span>
+      </div>
+
+      <!-- A song shows the spinning record; a video plays here instead. -->
+      <div class="np-stage" id="npStage">
+        <canvas class="np-ring" id="ringVisualizer" aria-hidden="true" hidden></canvas>
+        <div class="np-record" id="npRecord" aria-hidden="true">
+          <div class="np-label">
+            <img id="npCover" alt="" hidden />
+          </div>
+        </div>
+      </div>
+
+      <h2 class="np-title" id="npTitle">Nothing playing</h2>
+
+      <div class="np-seek">
+        <span class="time" id="npCurTime">0:00</span>
+        <input id="npScrub" type="range" min="0" max="0" step="0.1" value="0" aria-label="Position" />
+        <span class="time end" id="npDurTime">0:00</span>
+      </div>
+
+      <div class="np-controls">
+        <button class="icon-btn square mode-btn" id="npShuffle" type="button" aria-pressed="false" aria-label="Shuffle">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
+          </svg>
+        </button>
+        <button class="icon-btn" id="npPrevious" type="button" aria-label="Previous track">&lt;&lt;</button>
+        <button class="transport np-play" id="npPlayPause" type="button" aria-label="Play or pause">▶</button>
+        <button class="icon-btn" id="npNext" type="button" aria-label="Next track">&gt;&gt;</button>
+        <button class="icon-btn square mode-btn" id="npRepeat" type="button" data-mode="off" aria-label="Repeat: off">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3" />
+          </svg>
+          <span class="repeat-one" aria-hidden="true">1</span>
+        </button>
+      </div>
+
+      <div class="np-upnext">
+        <span class="np-upnext-label">Up next</span>
+        <button class="np-upnext-song" id="npUpNext" type="button" disabled>Nothing up next</button>
+      </div>
+    </section>
 
     <!-- ===================== BOTTOM PLAYER ===================== -->
     <div class="player" id="player">
@@ -457,6 +517,21 @@
             <circle cx="12" cy="12" r="7" />
             <circle cx="12" cy="12" r="1.5" fill="currentColor" />
             <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+          </svg>
+        </button>
+        <button
+          class="icon-btn square"
+          id="openNowPlaying"
+          type="button"
+          aria-label="Open the Now playing screen"
+          title="Now playing (F)"
+          disabled
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <circle cx="12" cy="12" r="3" />
+            <circle cx="12" cy="12" r="0.8" fill="currentColor" />
           </svg>
         </button>
         <input

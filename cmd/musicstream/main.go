@@ -127,7 +127,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		return importUsers(ctx, st, file, *importAdmin)
 	default:
-		srv, err := server.New(st, authService, server.Config{HLSDir: cfg.HLSDir}, logger)
+		srv, err := server.New(st, authService, server.Config{HLSDir: cfg.HLSDir, FFmpeg: cfg.FFmpegPath}, logger)
 		if err != nil {
 			return err
 		}

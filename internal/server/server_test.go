@@ -289,7 +289,8 @@ func TestPlaysAndPlaybackTakeJSONSongIDs(t *testing.T) {
 	if rec := app.do(me, "PUT", "/api/playback", map[string]any{"song_id": app.songID, "position": -3}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("negative position: %d; want 400", rec.Code)
 	}
-	page := app.do(me, "GET", "/", nil).Body.String()
+	// Templates checked out with Windows line endings render "\r\n".
+	page := strings.ReplaceAll(app.do(me, "GET", "/", nil).Body.String(), "\r", "")
 	if !strings.Contains(page, fmt.Sprintf(`id="savedPlaybackState"
           data-song-id="%d"`, app.songID)) || !strings.Contains(page, `data-position="81.500"`) {
 		t.Fatal("index does not offer the saved resume point")
@@ -1018,5 +1019,58 @@ func TestPageShowsRecentlyPlayed(t *testing.T) {
 	// Another user's history is separate.
 	if page := app.do(app.mustLogin("bob"), "GET", "/", nil).Body.String(); !strings.Contains(page, "Songs you play will show up here.") {
 		t.Fatal("bob sees alice's recently played songs")
+	}
+}
+
+func TestCoverRoute(t *testing.T) {
+	app := newTestApp(t)
+	s := app.mustLogin("alice")
+	coverURL := fmt.Sprintf("/api/songs/%d/cover", app.songID)
+
+	if rec := app.do(nil, "GET", coverURL, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("logged out: %d, want 401", rec.Code)
+	}
+	if rec := app.do(s, "GET", "/api/songs/99999/cover", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown song: %d, want 404", rec.Code)
+	}
+
+	// A cover extracted earlier is served from disk (no ffmpeg needed).
+	covers := filepath.Join(app.hlsDir, "covers")
+	if err := os.MkdirAll(covers, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	picture := []byte("\xFF\xD8\xFF fake jpeg")
+	if err := os.WriteFile(filepath.Join(covers, app.hash+".jpg"), picture, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := app.do(s, "GET", coverURL, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cover: %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Errorf("Cache-Control = %q, want immutable", cc)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), picture) {
+		t.Errorf("body = %q", rec.Body.Bytes())
+	}
+
+	// A song known to have no picture answers 404.
+	otherID := app.addSong("other.mp3")
+	songs, err := app.store.AvailableSongs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, song := range songs {
+		if song.ID == otherID {
+			if err := os.WriteFile(filepath.Join(covers, song.ContentHash+".none"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if rec := app.do(s, "GET", fmt.Sprintf("/api/songs/%d/cover", otherID), nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("no picture: %d, want 404", rec.Code)
 	}
 }

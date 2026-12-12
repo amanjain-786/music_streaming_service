@@ -47,6 +47,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/songs/{id}/hls/key", s.handleHLSKey)
 	mux.HandleFunc("GET /api/songs/{id}/hls/{playlist}", s.handleHLSPlaylist) // 64.m3u8, 128.m3u8...
 	mux.HandleFunc("GET /hls/{id}/{kbps}/{chunk}", s.handleHLSChunk)
+	mux.HandleFunc("GET /api/songs/{id}/cover", s.handleCover)
 	mux.HandleFunc("POST /api/plays", s.handleRecordPlay)
 	mux.HandleFunc("PUT /api/playback", s.handleSavePlayback)
 

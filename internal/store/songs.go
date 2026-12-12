@@ -36,3 +36,21 @@ func (s *Store) SongFile(ctx context.Context, songID int64) (string, error) {
 	}
 	return path, err
 }
+
+// SongSource is SongFile plus the song's content hash, for work that is
+// stored per song content (like its cover art). Same row choice and the
+// same ErrNotFound as SongFile.
+func (s *Store) SongSource(ctx context.Context, songID int64) (path, hash string, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		SELECT ml.file_path, s.content_hash
+		FROM media_locations ml
+		JOIN songs s ON s.id = ml.song_id
+		WHERE ml.song_id = ? AND ml.is_available = 1
+		ORDER BY ml.id
+		LIMIT 1
+	`, songID).Scan(&path, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	return path, hash, err
+}

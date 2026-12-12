@@ -10,7 +10,8 @@ These are things we may build some day. None of them is planned yet. Each one sa
 - **Remember volume and mute** per device, like shuffle and repeat.
 
 ## Library
-- **Metadata from the files:** artist, album, duration and cover art (ID3/MP4 tags via ffprobe at scan time), then sort and browse by artist and album.
+- **Metadata from the files:** artist, album and duration (ID3/MP4 tags via ffprobe at scan time), then sort and browse by artist and album. Cover art is done (pulled out on demand for the Now playing screen). Most files in this library are YouTube-style videos with no tags, and the few MP3 tags are unreliable, so this only pays off together with the next idea.
+- **Metadata from online services:** identify songs by their sound (Chromaprint `fpcalc` + AcoustID → MusicBrainz + Cover Art Archive) or by a cleaned-up file name (iTunes Search or Deezer, checking that the length matches). Run once as a `musicstream enrich` command within each service's rate limits, store where each answer came from and how sure it is, and let the admin fix unsure matches. Left out for now: it sends song names and fingerprints to outside services, and needs a free AcoustID key.
 - **Search and pagination on the server.** The whole library is in the page today, which is fine for hundreds of songs but not for tens of thousands.
 - **Rescan without the command line:** an admin "Rescan" button, or watching the folders (fsnotify).
 - **Sort by most played or recently played** in the library, next to the name sort.
@@ -27,11 +28,10 @@ These are things we may build some day. None of them is planned yet. Each one sa
 - **Play stats:** listening time per week and top songs per month. The data is already in `user_song_plays` (counts only); per-play rows with timestamps would be needed for history.
 
 ## Visualizer: what's left
-The wave visualizer is built: the Web Audio `AnalyserNode` gives bass, mids and treble, and each one drives a wave. It is off for "reduce motion" and it stops drawing when the song is paused. These are the parts that are left:
-- **More styles to pick from in the menu:** bars (one bar per band, on a log frequency scale so bass isn't squeezed into two bars) and a circle (bars around the cover art). Save the choice per device, like the on/off switch.
-- **Bands that don't depend on the sample rate.** `BANDS` assumes 44.1 kHz (about 86 Hz per bin), but the AudioContext often runs at 48 kHz, so every band sits a little higher in pitch than planned. Work out the bins from `context.sampleRate` instead.
+Two visualizers are built: the waves in the player bar, and a ring of bars around the record on the Now playing screen (log frequency scale, bands worked out from the real sample rate). Both are off for "reduce motion" and stop drawing when the song is paused. These are the parts that are left:
+- **Pick a style in the menu:** for example, plain bars in the player bar instead of the waves. Save the choice per device, like the on/off switch.
 - **Beat detection:** compare the bass energy with its average over the last second. A sudden jump is a beat, which could make the play button or the cover pulse.
-- **Colours from the cover art:** take the main colour of the thumbnail and use it for the waves.
+- **Colours from the cover art:** take the main colour of the cover (now served by `/api/songs/{id}/cover`) and use it for the ring and the screen's background glow.
 - **Video and old iPhones** get no visualizer today: the video plays its own picture, and native HLS on old iOS can go silent through Web Audio. This is fine as it is, so it is listed only for completeness.
 - **Draw off the main thread** with `OffscreenCanvas` in a worker, so a busy page can't make the waves stutter.
 
