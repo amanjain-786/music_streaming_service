@@ -1299,3 +1299,230 @@ kbd {
 .visualizer-setting {
   margin-top: 12px;
 }
+
+/* =====================================================================
+   NOW PLAYING SCREEN (opened with the player-bar button or F)
+   ===================================================================== */
+.now-playing {
+  position: fixed;
+  inset: 0;
+  margin: 0; /* sections get a top margin elsewhere; this one covers the screen */
+  z-index: 25; /* over the page and the player bar, under the drawers and toasts */
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding: 20px 20px 28px;
+  overflow-y: auto;
+  background:
+    radial-gradient(circle at 50% 38%, rgba(2, 132, 199, 0.22), transparent 60%),
+    var(--bg);
+}
+.np-head {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.np-kicker {
+  color: var(--muted);
+  font-size: 0.8rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* The stage is square for the record; the ring of bars is drawn around it. */
+.np-stage {
+  --record: min(62vw, 46vh, 340px);
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: calc(var(--record) * 1.55);
+  height: calc(var(--record) * 1.55);
+  max-width: 100%;
+  margin-top: auto; /* centre the stage + controls block vertically */
+}
+.np-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.np-record {
+  position: relative;
+  width: var(--record);
+  height: var(--record);
+  border-radius: 50%;
+  /* grooves: thin repeating rings, plus a soft shine across the vinyl */
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.1), transparent 35%, transparent 65%, rgba(255, 255, 255, 0.06)),
+    repeating-radial-gradient(circle, #0b0b0f 0 2px, #16161d 2px 3px);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), inset 0 0 0 6px #050507;
+  display: grid;
+  place-items: center;
+  animation: np-spin 4s linear infinite;
+  animation-play-state: paused;
+}
+.np-record.is-spinning {
+  animation-play-state: running;
+}
+@keyframes np-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.np-label {
+  position: relative;
+  width: 40%;
+  height: 40%;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, var(--accent-deep), #0f172a);
+  color: var(--text);
+  font-weight: 800;
+}
+.np-label img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover; /* wide YouTube thumbnails are cropped to the circle */
+}
+.np-label::after {
+  /* the spindle hole */
+  content: "";
+  position: absolute;
+  width: 9%;
+  height: 9%;
+  border-radius: 50%;
+  background: var(--bg);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.4);
+}
+
+/* A video takes the stage instead of the record. */
+.now-playing.is-video .np-stage {
+  width: min(960px, 100%);
+  height: auto;
+}
+.now-playing.is-video .np-record,
+.now-playing.is-video .np-ring {
+  display: none;
+}
+.np-stage video {
+  display: block;
+  width: 100%;
+  max-height: 52vh; /* leaves room for the controls and up next */
+  object-fit: contain;
+  background: #000;
+  border-radius: 14px;
+}
+
+.np-title {
+  margin: 0;
+  max-width: min(640px, 100%);
+  text-align: center;
+  font-size: clamp(1.1rem, 2.6vw, 1.6rem);
+  letter-spacing: normal; /* not the small uppercase section headings */
+  text-transform: none;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.np-seek {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(560px, 100%);
+}
+.np-seek input {
+  flex: 1;
+}
+.np-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.np-play {
+  width: 58px;
+  height: 58px;
+  font-size: 1.2rem;
+}
+.np-upnext {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, 100%);
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  margin-bottom: auto;
+}
+.np-upnext-label {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.np-upnext-song {
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.np-upnext-song:hover:not(:disabled) {
+  color: var(--accent);
+}
+.np-upnext-song:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+body.np-open {
+  overflow: hidden; /* the library behind doesn't scroll */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .np-record {
+    animation: none;
+  }
+}
+
+/* ---- Free plan: locked playlists ---- */
+.no-playlists .playlist-btn,
+.no-playlists #saveQueue,
+.no-playlists #newPlaylistForm {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.pl-locked {
+  font-style: normal;
+}
+
+/* ---- Free plan: while an ad plays, no seeking or skipping ---- */
+.ad-playing #scrub,
+.ad-playing #npScrub,
+.ad-playing #previousTrack,
+.ad-playing #nextTrack,
+.ad-playing #npPrevious,
+.ad-playing #npNext,
+.ad-playing #npUpNext {
+  opacity: 0.4;
+  pointer-events: none;
+}
+.ad-playing .player-title,
+.ad-playing #npTitle {
+  color: var(--accent, #7dd3fc);
+}
+.ad-playing #npCover,
+.ad-playing .np-cover {
+  visibility: hidden;
+}

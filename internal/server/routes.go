@@ -47,6 +47,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/songs/{id}/hls/key", s.handleHLSKey)
 	mux.HandleFunc("GET /api/songs/{id}/hls/{playlist}", s.handleHLSPlaylist) // 64.m3u8, 128.m3u8...
 	mux.HandleFunc("GET /hls/{id}/{kbps}/{chunk}", s.handleHLSChunk)
+	mux.HandleFunc("GET /api/songs/{id}/cover", s.handleCover)
+
+	// Ads for free accounts (handlers_ads.go).
+	mux.HandleFunc("GET /api/ads/status", s.handleAdStatus)
+	mux.HandleFunc("POST /api/ads/next", s.handleNextAd)
+	mux.HandleFunc("GET /api/ads/{id}/file", s.handleAdFile)
+	mux.HandleFunc("POST /api/ads/done", s.handleAdDone)
 	mux.HandleFunc("POST /api/plays", s.handleRecordPlay)
 	mux.HandleFunc("PUT /api/playback", s.handleSavePlayback)
 
@@ -61,7 +68,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/playlists/{id}/songs", s.handleAddToPlaylist)
 	mux.HandleFunc("DELETE /api/playlists/{id}/songs/{songId}", s.handleRemoveFromPlaylist)
 
-	return compressResponses(auth.Middleware(s.auth, isPublicPath, s.notFoundPage(mux)))
+	return securityHeaders(compressResponses(auth.Middleware(s.auth, isPublicPath, s.notFoundPage(mux))))
 }
 
 // isPublicPath lists what can be fetched without an access token.

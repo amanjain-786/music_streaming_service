@@ -19,15 +19,16 @@ type User struct {
 	PasswordHash string
 	Role         string // "admin" or "user"
 	Status       string // "active" or "paused"
+	Plan         string // "free", "pro" or "ultra"
 	TokenVersion int64
 	CreatedAt    time.Time
 }
 
-const userColumns = `id, username, password_hash, role, status, token_version, created_at`
+const userColumns = `id, username, password_hash, role, status, plan, token_version, created_at`
 
 func scanUser(row interface{ Scan(...any) error }) (User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &u.TokenVersion, &u.CreatedAt)
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &u.Plan, &u.TokenVersion, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -35,9 +36,9 @@ func scanUser(row interface{ Scan(...any) error }) (User, error) {
 }
 
 // CreateUser adds an account. passwordHash must already be hashed.
-func (s *Store) CreateUser(ctx context.Context, username, passwordHash, role string) (User, error) {
+func (s *Store) CreateUser(ctx context.Context, username, passwordHash, role, plan string) (User, error) {
 	result, err := s.db.ExecContext(ctx,
-		`INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)`, username, passwordHash, role)
+		`INSERT INTO users (username, password_hash, role, plan) VALUES (?, ?, ?, ?)`, username, passwordHash, role, plan)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return User{}, ErrUsernameTaken
@@ -82,6 +83,11 @@ func (s *Store) Users(ctx context.Context) ([]User, error) {
 // SetUserStatus pauses or resumes an account.
 func (s *Store) SetUserStatus(ctx context.Context, id int64, status string) error {
 	return s.execOne(ctx, `UPDATE users SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, status, id)
+}
+
+// SetUserPlan changes an account's plan (free, pro or ultra).
+func (s *Store) SetUserPlan(ctx context.Context, id int64, plan string) error {
+	return s.execOne(ctx, `UPDATE users SET plan = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, plan, id)
 }
 
 // SetUserRole makes an account an admin or a normal user.

@@ -40,6 +40,9 @@ type indexPage struct {
 	Songs  []Song
 	Recent []Song // "Recently played" strip; "Most played" is built in the browser
 	Resume *PlaybackState
+	// Features the plan includes, space-separated, for <body data-features>.
+	// The server enforces them anyway; the page uses them to lock buttons.
+	Features string
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -64,10 +67,11 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.render(w, http.StatusOK, "index.html", indexPage{
-		Me:     me,
-		Songs:  songs,
-		Recent: recentlyPlayed(songs, recentLimit),
-		Resume: resume,
+		Me:       me,
+		Songs:    songs,
+		Recent:   recentlyPlayed(songs, recentLimit),
+		Resume:   resume,
+		Features: strings.Join(me.Features(), " "),
 	})
 }
 

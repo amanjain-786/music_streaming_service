@@ -33,6 +33,18 @@ function render() {
     const role = document.createElement("td");
     role.append(pill(user.role, user.role === "admin" ? "admin" : ""));
 
+    // The plan can be changed for anyone, yourself included (an admin gets
+    // every feature whatever their plan).
+    const plan = document.createElement("td");
+    const planSelect = document.createElement("select");
+    planSelect.className = "plan-select";
+    planSelect.setAttribute("aria-label", "Plan for " + user.username);
+    for (const value of ["free", "pro", "ultra"]) {
+      planSelect.append(new Option(value[0].toUpperCase() + value.slice(1), value, false, value === user.plan));
+    }
+    planSelect.addEventListener("change", () => setPlan(user, planSelect.value));
+    plan.append(planSelect);
+
     const status = document.createElement("td");
     status.append(pill(user.status, user.status));
 
@@ -54,7 +66,7 @@ function render() {
         button("Remove", "danger", () => removeUser(user)),
       );
     }
-    tr.append(name, role, status, added, actions);
+    tr.append(name, role, plan, status, added, actions);
     rows.append(tr);
   }
 }
@@ -109,6 +121,13 @@ function setRole(user, role) {
   );
 }
 
+function setPlan(user, plan) {
+  return act(
+    api("PATCH", "/api/admin/users/" + user.id, { plan }),
+    user.username + " is now on the " + plan + " plan. It applies to their next request.",
+  );
+}
+
 function resetPassword(user) {
   const password = prompt("New password for " + user.username + " (at least 8 characters):");
   if (!password) return;
@@ -136,6 +155,7 @@ addForm.addEventListener("submit", async (event) => {
       username,
       password: document.getElementById("newUserPassword").value,
       role: document.getElementById("newUserRole").value,
+      plan: document.getElementById("newUserPlan").value,
     });
     addForm.reset();
     say(addMessage, "Added " + username + ".", "success");

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ func init() { auth.UseFastHashingForTests() }
 type testApp struct {
 	t      *testing.T
 	h      http.Handler
+	srv    *Server
 	auth   *auth.Service
 	store  *store.Store
 	hlsDir string
@@ -79,7 +81,7 @@ func newTestApp(t *testing.T) *testApp {
 		if name == "root" {
 			role = "admin"
 		}
-		u, err := svc.CreateUser(ctx, name, passwords[name], role)
+		u, err := svc.CreateUser(ctx, name, passwords[name], role, "pro") // pro: every feature, as before plans
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +92,7 @@ func newTestApp(t *testing.T) *testApp {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &testApp{t: t, h: srv.Handler(), auth: svc, store: st, hlsDir: hlsDir, root: root,
+	return &testApp{t: t, h: srv.Handler(), srv: srv, auth: svc, store: st, hlsDir: hlsDir, root: root,
 		songID: songs[0].ID, hash: songs[0].ContentHash, ids: ids}
 }
 
@@ -289,7 +291,8 @@ func TestPlaysAndPlaybackTakeJSONSongIDs(t *testing.T) {
 	if rec := app.do(me, "PUT", "/api/playback", map[string]any{"song_id": app.songID, "position": -3}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("negative position: %d; want 400", rec.Code)
 	}
-	page := app.do(me, "GET", "/", nil).Body.String()
+	// Templates checked out with Windows line endings render "\r\n".
+	page := strings.ReplaceAll(app.do(me, "GET", "/", nil).Body.String(), "\r", "")
 	if !strings.Contains(page, fmt.Sprintf(`id="savedPlaybackState"
           data-song-id="%d"`, app.songID)) || !strings.Contains(page, `data-position="81.500"`) {
 		t.Fatal("index does not offer the saved resume point")
@@ -373,8 +376,10 @@ func TestNotFoundPage(t *testing.T) {
 func TestLoginIsRateLimited(t *testing.T) {
 	app := newTestApp(t)
 	var last *httptest.ResponseRecorder
+	// A different username each time, so the per-username backoff never
+	// kicks in and this tests only the per-address limit.
 	for i := 0; i <= loginRateLimit; i++ {
-		last, _ = app.login("alice", "wrongpass")
+		last, _ = app.login(fmt.Sprintf("guess%d", i), "wrongpass")
 	}
 	if last.Code != http.StatusTooManyRequests || last.Header().Get("Retry-After") == "" {
 		t.Fatalf("attempt %d: %d; want 429 with Retry-After", loginRateLimit+1, last.Code)
@@ -1018,5 +1023,232 @@ func TestPageShowsRecentlyPlayed(t *testing.T) {
 	// Another user's history is separate.
 	if page := app.do(app.mustLogin("bob"), "GET", "/", nil).Body.String(); !strings.Contains(page, "Songs you play will show up here.") {
 		t.Fatal("bob sees alice's recently played songs")
+	}
+}
+
+func TestCoverRoute(t *testing.T) {
+	app := newTestApp(t)
+	s := app.mustLogin("alice")
+	coverURL := fmt.Sprintf("/api/songs/%d/cover", app.songID)
+
+	if rec := app.do(nil, "GET", coverURL, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("logged out: %d, want 401", rec.Code)
+	}
+	if rec := app.do(s, "GET", "/api/songs/99999/cover", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown song: %d, want 404", rec.Code)
+	}
+
+	// A cover extracted earlier is served from disk (no ffmpeg needed).
+	covers := filepath.Join(app.hlsDir, "covers")
+	if err := os.MkdirAll(covers, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	picture := []byte("\xFF\xD8\xFF fake jpeg")
+	if err := os.WriteFile(filepath.Join(covers, app.hash+".jpg"), picture, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := app.do(s, "GET", coverURL, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cover: %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Errorf("Cache-Control = %q, want immutable", cc)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), picture) {
+		t.Errorf("body = %q", rec.Body.Bytes())
+	}
+
+	// A song known to have no picture answers 404.
+	otherID := app.addSong("other.mp3")
+	songs, err := app.store.AvailableSongs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, song := range songs {
+		if song.ID == otherID {
+			if err := os.WriteFile(filepath.Join(covers, song.ContentHash+".none"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if rec := app.do(s, "GET", fmt.Sprintf("/api/songs/%d/cover", otherID), nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("no picture: %d, want 404", rec.Code)
+	}
+}
+
+func TestLoginBackoffPerUsername(t *testing.T) {
+	app := newTestApp(t)
+	for i := 1; i <= 5; i++ {
+		if rec, _ := app.login("alice", "wrongpass"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("wrong password %d: %d, want 401", i, rec.Code)
+		}
+	}
+	rec, _ := app.login("alice", "wrongpass")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "10" {
+		t.Fatalf("6th wrong password: %d Retry-After %q, want 429 and 10", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	// The right password doesn't help while the account waits, and isn't even checked.
+	rec, s := app.login("alice", passwords["alice"])
+	if rec.Code != http.StatusTooManyRequests || s.get(auth.AccessCookie) != nil {
+		t.Fatalf("correct password while waiting: %d, cookie %v; want 429 and no login", rec.Code, s.get(auth.AccessCookie))
+	}
+	if !strings.Contains(rec.Body.String(), "Too many failed sign-ins for this account") {
+		t.Errorf("429 page doesn't explain the wait")
+	}
+	// Other accounts are not affected.
+	app.mustLogin("bob")
+}
+
+func TestLoginBackoffUnknownUserLooksTheSame(t *testing.T) {
+	app := newTestApp(t)
+	for i := 1; i <= 5; i++ {
+		if rec, _ := app.login("nosuchuser", "wrongpass"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: %d, want 401", i, rec.Code)
+		}
+	}
+	if rec, _ := app.login("NoSuchUser", "wrongpass"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("6th attempt: %d, want 429 like a real account", rec.Code)
+	}
+}
+
+const wantCSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+	"media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; " +
+	"base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+func TestSecurityHeaders(t *testing.T) {
+	app := newTestApp(t)
+	for _, target := range []string{"/login", "/static/app.js", "/no/such/page", "/api/me"} {
+		rec := app.do(nil, "GET", target, nil)
+		h := rec.Header()
+		checks := map[string]string{
+			"Content-Security-Policy":    wantCSP,
+			"X-Content-Type-Options":     "nosniff",
+			"X-Frame-Options":            "DENY",
+			"Referrer-Policy":            "same-origin",
+			"Cross-Origin-Opener-Policy": "same-origin",
+		}
+		for name, want := range checks {
+			if got := h.Get(name); got != want {
+				t.Errorf("%s: %s = %q, want %q", target, name, got, want)
+			}
+		}
+		if !strings.Contains(h.Get("Permissions-Policy"), "camera=()") {
+			t.Errorf("%s: Permissions-Policy = %q", target, h.Get("Permissions-Policy"))
+		}
+	}
+}
+
+func TestNotFoundPageHasNoInlineCode(t *testing.T) {
+	app := newTestApp(t)
+	s := app.mustLogin("alice")
+	body := app.do(s, "GET", "/no/such/page", nil).Body.String()
+	if !strings.Contains(body, "404") {
+		t.Fatalf("not the 404 page")
+	}
+	if strings.Contains(body, "<style") {
+		t.Errorf("404 page has an inline <style> (blocked by the CSP)")
+	}
+	// Every <script> tag must load a file; inline code is blocked by the CSP.
+	for _, part := range strings.Split(body, "<script")[1:] {
+		tag, _, _ := strings.Cut(part, ">")
+		if !strings.Contains(tag, "src=") {
+			t.Errorf("404 page has an inline <script%s>", tag)
+		}
+	}
+}
+
+// setPlan has root change a user's plan through the admin API.
+func (a *testApp) setPlan(root session, user, plan string) {
+	a.t.Helper()
+	rec := a.do(root, "PATCH", fmt.Sprintf("/api/admin/users/%d", a.ids[user]), map[string]any{"plan": plan})
+	if rec.Code != http.StatusOK && rec.Code != http.StatusNoContent {
+		a.t.Fatalf("set %s to %s: %d %s", user, plan, rec.Code, rec.Body.String())
+	}
+}
+
+func TestFreeUserCannotUsePlaylists(t *testing.T) {
+	app := newTestApp(t)
+	root, alice := app.mustLogin("root"), app.mustLogin("alice")
+	created := app.do(alice, "POST", "/api/playlists", map[string]any{"name": "Mine"})
+	if created.Code != http.StatusCreated && created.Code != http.StatusOK {
+		t.Fatalf("pro alice creates a playlist: %d", created.Code)
+	}
+	var p struct{ ID int64 }
+	json.Unmarshal(created.Body.Bytes(), &p)
+
+	app.setPlan(root, "alice", "free")
+	// Her existing login sees the change at once.
+	for _, req := range []struct {
+		method, target string
+		body           any
+	}{
+		{"GET", "/api/playlists", nil},
+		{"POST", "/api/playlists", map[string]any{"name": "Another"}},
+		{"POST", fmt.Sprintf("/api/playlists/%d/songs", p.ID), map[string]any{"song_id": app.songID}},
+		{"DELETE", fmt.Sprintf("/api/playlists/%d", p.ID), nil},
+	} {
+		rec := app.do(alice, req.method, req.target, req.body)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Playlists are a Pro feature") {
+			t.Errorf("free alice %s %s: %d %s; want 403 Pro feature", req.method, req.target, rec.Code, rec.Body.String())
+		}
+	}
+
+	app.setPlan(root, "alice", "pro")
+	listed := app.do(alice, "GET", "/api/playlists", nil).Body.String()
+	if !strings.Contains(listed, `"Mine"`) {
+		t.Fatalf("after upgrading back, the playlist is gone: %s", listed)
+	}
+}
+
+func TestAdminOnFreePlanKeepsPlaylists(t *testing.T) {
+	app := newTestApp(t)
+	root := app.mustLogin("root")
+	app.setPlan(root, "root", "free")
+	if rec := app.do(root, "GET", "/api/playlists", nil); rec.Code != http.StatusOK {
+		t.Fatalf("admin on free: %d, want 200", rec.Code)
+	}
+}
+
+func TestMeReportsPlanAndFeatures(t *testing.T) {
+	app := newTestApp(t)
+	root, bob := app.mustLogin("root"), app.mustLogin("bob")
+	var me struct {
+		Plan     string   `json:"plan"`
+		Features []string `json:"features"`
+	}
+	json.Unmarshal(app.do(bob, "GET", "/api/me", nil).Body.Bytes(), &me)
+	if me.Plan != "pro" || !slices.Contains(me.Features, "playlists") || !slices.Contains(me.Features, "no_ads") {
+		t.Fatalf("pro bob /api/me: %+v", me)
+	}
+	app.setPlan(root, "bob", "free")
+	me.Features = nil
+	body := app.do(bob, "GET", "/api/me", nil).Body.String()
+	json.Unmarshal([]byte(body), &me)
+	if me.Plan != "free" || len(me.Features) != 0 || !strings.Contains(body, `"features":[]`) {
+		t.Fatalf("free bob /api/me: %s", body)
+	}
+}
+
+func TestAdminSetsPlan(t *testing.T) {
+	app := newTestApp(t)
+	root := app.mustLogin("root")
+	app.setPlan(root, "alice", "ultra")
+	if list := app.do(root, "GET", "/api/admin/users", nil).Body.String(); !strings.Contains(list, `"plan":"ultra"`) {
+		t.Fatalf("user list doesn't show the plan: %s", list)
+	}
+	rec := app.do(root, "PATCH", fmt.Sprintf("/api/admin/users/%d", app.ids["alice"]), map[string]any{"plan": "gold"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("plan gold: %d, want 400", rec.Code)
+	}
+	created := app.do(root, "POST", "/api/admin/users", map[string]any{"username": "carol", "password": "longenough1", "plan": "pro"})
+	if !strings.Contains(created.Body.String(), `"plan":"pro"`) {
+		t.Fatalf("create with plan: %d %s", created.Code, created.Body.String())
+	}
+	created = app.do(root, "POST", "/api/admin/users", map[string]any{"username": "dave", "password": "longenough1"})
+	if !strings.Contains(created.Body.String(), `"plan":"free"`) {
+		t.Fatalf("create without plan: %d %s", created.Code, created.Body.String())
 	}
 }

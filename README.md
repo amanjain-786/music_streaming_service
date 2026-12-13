@@ -18,7 +18,7 @@ Copy `config.example.json` to `config.json`, then replace the placeholder media 
   "media_roots": ["C:/Path/To/Music", "C:/Path/To/Videos"],
   "database_path": "plays.db",
   "credentials_file": "users.txt",
-  "listen_address": ":8080",
+  "listen_address": "127.0.0.1:8080",
   "hls_dir": "hls",
   "ffmpeg_path": "ffmpeg",
   "ffprobe_path": "ffprobe"
@@ -28,6 +28,8 @@ Copy `config.example.json` to `config.json`, then replace the placeholder media 
 `config.json` is ignored by Git, while `config.example.json` contains only placeholders and is safe to commit. Paths may be absolute or relative to `config.json`. The config is shared by the server and catalog scanner. Keep the database private: it holds accounts (bcrypt password hashes) and the key that signs login tokens.
 
 `credentials_file` is only read by the one-time `import-users` command (see below). Accounts live in the database.
+
+`listen_address` defaults to `127.0.0.1:8080`: only this computer can connect. To reach it from a phone, use a tunnel such as `cloudflared tunnel --url http://localhost:8080` (HTTPS, and nothing opened on your network). Set it to `:8080` only if you really want every device on your Wi-Fi to reach it over plain HTTP.
 
 `hls_dir` is where `transcode` writes encrypted song chunks (default: `hls` next to `config.json`, ignored by Git). `ffmpeg_path` and `ffprobe_path` can be bare names found on `PATH` or full paths.
 
@@ -41,8 +43,11 @@ Create the first admin before starting the server. You're asked for the password
 
 ```powershell
 go run ./cmd/musicstream add-user --admin aman
-go run ./cmd/musicstream add-user guest            # a regular user
+go run ./cmd/musicstream add-user guest            # a regular user, on the free plan
+go run ./cmd/musicstream add-user --plan pro sam   # a regular user on pro
 ```
+
+**Plans.** Every account is on a plan: `free` (no playlists, an ad every 3 songs), `pro` (everything) or `ultra` (pro, plus future extras). Admins get everything whatever their plan. Change plans on the admin page. Accounts that existed before plans became pro. Ads are audio files in `ads_dir` (default `ads` next to `config.json`); with no files, free accounts just listen.
 
 Coming from the old plain-text `users.txt`? Import it once, choosing who becomes admin, then delete the file. Passwords are stored as bcrypt hashes; running it again skips existing users.
 

@@ -12,9 +12,12 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"time"
 
+	"musicstream/internal/ads"
 	"musicstream/internal/auth"
+	"musicstream/internal/cover"
 	"musicstream/internal/store"
 	"musicstream/web"
 )
@@ -30,20 +33,26 @@ const (
 
 // Config is what the server needs from the config file.
 type Config struct {
-	HLSDir string // where the transcode command wrote encrypted chunks
+	HLSDir string   // where the transcode command wrote encrypted chunks
+	FFmpeg string   // ffmpeg program, used to pull cover art out of song files
+	Ads    []ads.Ad // ads for free accounts; none means ads are off
 }
 
 // Server holds everything the handlers share.
 type Server struct {
-	store        *store.Store
-	auth         *auth.Service
-	loginLimiter *auth.RateLimiter
-	keyLimiter   *auth.RateLimiter
-	media        *auth.MediaSigner // signs the expiring ?t= tokens on media URLs
-	hlsDir       string
-	templates    *template.Template
-	assets       assets // static files, hashed and pre-compressed
-	log          *slog.Logger
+	store         *store.Store
+	auth          *auth.Service
+	loginLimiter  *auth.RateLimiter
+	loginThrottle *auth.LoginThrottle // slows guessing on one username
+	keyLimiter    *auth.RateLimiter
+	media         *auth.MediaSigner // signs the expiring ?t= tokens on media URLs
+	hlsDir        string
+	covers        *cover.Extractor // cover art, cached in hls_dir/covers
+	ads           []ads.Ad         // ad files (handlers_ads.go)
+	adGate        *ads.Gate        // counts free listeners' songs between ads
+	templates     *template.Template
+	assets        assets // static files, hashed and pre-compressed
+	log           *slog.Logger
 }
 
 // New builds a Server. Templates are parsed once here rather than on every request.
@@ -69,15 +78,19 @@ func New(st *store.Store, authService *auth.Service, cfg Config, logger *slog.Lo
 		return nil, fmt.Errorf("load media token secret: %w", err)
 	}
 	return &Server{
-		store:        st,
-		auth:         authService,
-		loginLimiter: auth.NewRateLimiter(loginRateLimit, loginRateWindow),
-		keyLimiter:   auth.NewRateLimiter(keyRateLimit, keyRateWindow),
-		media:        auth.NewMediaSigner(mediaSecret),
-		hlsDir:       cfg.HLSDir,
-		templates:    templates,
-		assets:       files,
-		log:          logger,
+		store:         st,
+		auth:          authService,
+		loginLimiter:  auth.NewRateLimiter(loginRateLimit, loginRateWindow),
+		loginThrottle: auth.NewLoginThrottle(),
+		keyLimiter:    auth.NewRateLimiter(keyRateLimit, keyRateWindow),
+		media:         auth.NewMediaSigner(mediaSecret),
+		hlsDir:        cfg.HLSDir,
+		covers:        cover.New(cfg.FFmpeg, filepath.Join(cfg.HLSDir, "covers"), coverJobs),
+		ads:           cfg.Ads,
+		adGate:        ads.NewGate(ads.SongsPerAd),
+		templates:     templates,
+		assets:        files,
+		log:           logger,
 	}, nil
 }
 

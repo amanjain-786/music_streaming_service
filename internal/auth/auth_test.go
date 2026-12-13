@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func newTestService(t *testing.T) (*Service, *time.Time, store.User) {
 	}
 	now := time.Unix(1_800_000_000, 0)
 	svc.now = func() time.Time { return now }
-	alice, err := svc.CreateUser(ctx, "alice", "password1", "user")
+	alice, err := svc.CreateUser(ctx, "alice", "password1", "user", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +263,7 @@ func TestTokensSurviveRestart(t *testing.T) {
 		return st, svc
 	}
 	st, svc := open()
-	if _, err := svc.CreateUser(ctx, "alice", "password1", "admin"); err != nil {
+	if _, err := svc.CreateUser(ctx, "alice", "password1", "admin", ""); err != nil {
 		t.Fatal(err)
 	}
 	_, tokens, err := svc.Login(ctx, "alice", "password1")
@@ -411,5 +412,61 @@ func TestMediaTokens(t *testing.T) {
 	now = now.Add(time.Hour)
 	if _, err := m.Verify(PurposeHLS, token, 42); !errors.Is(err, ErrMediaTokenExpired) {
 		t.Fatalf("after an hour: %v; want expired", err)
+	}
+}
+
+// ---------------------------------------------------------------- plans
+
+func TestPlanFeatures(t *testing.T) {
+	cases := []struct {
+		id       Identity
+		features []string
+	}{
+		{Identity{Role: "user", Status: "active", Plan: "free"}, nil},
+		{Identity{Role: "user", Status: "active", Plan: "pro"}, []string{FeatureNoAds, FeaturePlaylists}},
+		{Identity{Role: "user", Status: "active", Plan: "ultra"}, []string{FeatureNoAds, FeaturePlaylists}},
+		{Identity{Role: "admin", Status: "active", Plan: "free"}, []string{FeatureNoAds, FeaturePlaylists}},
+		// Pausing is checked by requireActive, not by the plan.
+		{Identity{Role: "admin", Status: "paused", Plan: "free"}, []string{FeatureNoAds, FeaturePlaylists}},
+		{Identity{Role: "user", Status: "paused", Plan: "free"}, nil},
+	}
+	for _, c := range cases {
+		got := c.id.Features()
+		if strings.Join(got, ",") != strings.Join(c.features, ",") {
+			t.Errorf("%+v: features %v, want %v", c.id, got, c.features)
+		}
+		for _, f := range []string{FeaturePlaylists, FeatureNoAds} {
+			if want := slices.Contains(c.features, f); c.id.Can(f) != want {
+				t.Errorf("%+v: Can(%s) = %v, want %v", c.id, f, !want, want)
+			}
+		}
+	}
+	if !ValidPlan("free") || !ValidPlan("pro") || !ValidPlan("ultra") || ValidPlan("gold") || ValidPlan("") {
+		t.Error("ValidPlan is wrong")
+	}
+}
+
+func TestSetPlanAppliesToLiveIdentity(t *testing.T) {
+	svc, _, alice := newTestService(t)
+	ctx := context.Background()
+	if alice.Plan != "free" {
+		t.Fatalf("new account plan %q, want free (an empty plan means free)", alice.Plan)
+	}
+	_, tokens, err := svc.Login(ctx, "alice", "password1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetPlan(ctx, alice.ID, "pro"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := svc.Authenticate(ctx, tokens.Access)
+	if err != nil || id.Plan != "pro" {
+		t.Fatalf("after SetPlan: plan %q, err %v; want pro without logging in again", id.Plan, err)
+	}
+	if err := svc.SetPlan(ctx, alice.ID, "gold"); err == nil || !strings.Contains(err.Error(), "plan must be free, pro or ultra") {
+		t.Fatalf("SetPlan(gold) error = %v", err)
+	}
+	if _, err := svc.CreateUser(ctx, "carol", "password1", "user", "gold"); err == nil {
+		t.Fatal("CreateUser accepted plan gold")
 	}
 }

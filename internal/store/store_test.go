@@ -227,11 +227,11 @@ func TestQueueIsReplacedWholeAndPerUser(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	a, b, c := insertSong(t, st, "a"), insertSong(t, st, "b"), insertSong(t, st, "c")
-	alice, err := st.CreateUser(ctx, "alice", "hash", "user")
+	alice, err := st.CreateUser(ctx, "alice", "hash", "user", "free")
 	if err != nil {
 		t.Fatal(err)
 	}
-	bob, err := st.CreateUser(ctx, "bob", "hash", "user")
+	bob, err := st.CreateUser(ctx, "bob", "hash", "user", "free")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,5 +289,45 @@ func TestCreatePlaylistWithSongs(t *testing.T) {
 	}
 	if lists, _ := st.Playlists(ctx, "alice"); len(lists) != 1 {
 		t.Fatalf("a failed create left %d playlists; want still 1", len(lists))
+	}
+}
+
+// Accounts that existed before plans were added keep everything they had:
+// the migration makes them pro. Accounts made afterwards start as free.
+func TestMigrationMakesExistingUsersPro(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "plans.db")
+	st, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateUser(ctx, "old", "hash", "user", "free"); err != nil {
+		t.Fatal(err)
+	}
+	// Take the database back to the version before plans.
+	for _, q := range []string{`ALTER TABLE users DROP COLUMN plan`, fmt.Sprintf(`PRAGMA user_version = %d`, latestVersion()-1)} {
+		if _, err := st.db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	st.Close()
+
+	st, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	old, err := st.UserByUsername(ctx, "old")
+	if err != nil || old.Plan != "pro" {
+		t.Fatalf("existing user after migration: plan %q, err %v; want pro", old.Plan, err)
+	}
+	if err := st.SetUserPlan(ctx, old.ID, "ultra"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.UserByID(ctx, old.ID); got.Plan != "ultra" {
+		t.Fatalf("after SetUserPlan: %q", got.Plan)
+	}
+	if err := st.SetUserPlan(ctx, old.ID, "gold"); err == nil {
+		t.Fatal("the database accepted plan gold")
 	}
 }

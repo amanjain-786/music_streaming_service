@@ -16,6 +16,7 @@ type Config struct {
 
 	// Transcoding (the "transcode" command) and encrypted HLS streaming.
 	HLSDir      string `json:"hls_dir"`      // where encrypted chunks are written
+	AdsDir      string `json:"ads_dir"`      // audio ads for free accounts (none: ads off)
 	FFmpegPath  string `json:"ffmpeg_path"`  // "ffmpeg" finds it on PATH
 	FFprobePath string `json:"ffprobe_path"` // "ffprobe" finds it on PATH
 }
@@ -69,6 +70,12 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("resolve credentials_file: %w", err)
 	}
 
+	if cfg.AdsDir == "" {
+		cfg.AdsDir = "ads"
+	}
+	if cfg.AdsDir, err = resolvePath(baseDir, cfg.AdsDir); err != nil {
+		return Config{}, fmt.Errorf("resolve ads_dir: %w", err)
+	}
 	if cfg.HLSDir == "" {
 		cfg.HLSDir = "hls"
 	}
@@ -87,8 +94,11 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("resolve ffprobe_path: %w", err)
 	}
 
+	// Only this computer by default. ":8080" would also accept other devices
+	// on the same network, over plain HTTP; a Cloudflare tunnel connects
+	// locally, so it works either way.
 	if cfg.ListenAddress == "" {
-		cfg.ListenAddress = ":8080"
+		cfg.ListenAddress = "127.0.0.1:8080"
 	}
 	return cfg, nil
 }

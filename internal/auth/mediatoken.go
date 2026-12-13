@@ -27,6 +27,7 @@ import (
 const (
 	PurposeHLS  = "hls"  // HLS chunks and the HLS key
 	PurposeFile = "file" // direct file streams (video, songs not yet transcoded)
+	PurposeAd   = "ad"   // ad files for free accounts
 )
 
 var (

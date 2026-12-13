@@ -37,6 +37,14 @@
                 <option value="admin">Admin</option>
               </select>
             </label>
+            <label>
+              Plan
+              <select id="newUserPlan">
+                <option value="free">Free</option>
+                <option value="pro">Pro</option>
+                <option value="ultra">Ultra</option>
+              </select>
+            </label>
             <button type="submit">Add user</button>
           </form>
           <p class="message" id="addUserMessage" hidden></p>
@@ -52,7 +60,7 @@
           <p class="message" id="usersMessage" hidden></p>
           <table class="users">
             <thead>
-              <tr><th>User</th><th>Role</th><th>Status</th><th>Added</th><th></th></tr>
+              <tr><th>User</th><th>Role</th><th>Plan</th><th>Status</th><th>Added</th><th></th></tr>
             </thead>
             <tbody id="userRows"></tbody>
           </table>
