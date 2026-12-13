@@ -110,6 +110,15 @@ func TestUserCommands(t *testing.T) {
 	if _, err := runWithInput(t, "short\n", "add-user", "--config", config, "weak"); err == nil {
 		t.Fatal("a short password was accepted")
 	}
+	if _, err := runWithInput(t, "longenough1\nlongenough1\n", "add-user", "--config", config, "--plan", "pro", "carol"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runWithInput(t, "longenough1\nlongenough1\n", "add-user", "--config", config, "dave"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runWithInput(t, "longenough1\nlongenough1\n", "add-user", "--config", config, "--plan", "gold", "erin"); err == nil {
+		t.Fatal("plan gold was accepted")
+	}
 
 	users := filepath.Join(base, "users.txt")
 	os.WriteFile(users, []byte("aman abc\nguest guestpass1\nbad name x\n"), 0o600)
@@ -146,5 +155,13 @@ func TestUserCommands(t *testing.T) {
 	aman, _ := st.UserByUsername(ctx, "aman")
 	if boss.Role != "admin" || aman.Role != "admin" || strings.Contains(aman.PasswordHash, "abc") {
 		t.Fatalf("boss %s, aman %s %q", boss.Role, aman.Role, aman.PasswordHash)
+	}
+	// --plan sets the plan; without it a new account is free. Imported
+	// accounts are the people who used the app before plans: pro.
+	carol, _ := st.UserByUsername(ctx, "carol")
+	dave, _ := st.UserByUsername(ctx, "dave")
+	guest, _ := st.UserByUsername(ctx, "guest")
+	if carol.Plan != "pro" || dave.Plan != "free" || guest.Plan != "pro" {
+		t.Fatalf("plans: carol %q dave %q guest %q; want pro, free, pro", carol.Plan, dave.Plan, guest.Plan)
 	}
 }

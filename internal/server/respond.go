@@ -113,6 +113,22 @@ func requireActive(w http.ResponseWriter, r *http.Request) (auth.Identity, bool)
 
 // requireAdmin is requireUser for the admin API. Non-admins get 404, not 403:
 // they shouldn't even learn that the admin endpoints exist.
+// requireFeature allows the request only if the user's plan includes the
+// feature (see auth/features.go); otherwise 403 with message as JSON, so the
+// page can show it. It doesn't check pausing: combine with requireActive
+// where playing is involved.
+func (s *Server) requireFeature(w http.ResponseWriter, r *http.Request, feature, message string) (auth.Identity, bool) {
+	id, ok := requireUser(w, r)
+	if !ok {
+		return id, false
+	}
+	if !id.Can(feature) {
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": message})
+		return id, false
+	}
+	return id, true
+}
+
 func requireAdmin(w http.ResponseWriter, r *http.Request) (auth.Identity, bool) {
 	id, ok := requireUser(w, r)
 	if ok && !id.IsAdmin() {

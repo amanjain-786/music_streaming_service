@@ -75,6 +75,7 @@ type Identity struct {
 	Username string
 	Role     string // "admin" or "user"
 	Status   string // "active" or "paused"
+	Plan     string // "free", "pro" or "ultra": which features they get (features.go)
 }
 
 // IsAdmin reports whether the user may manage accounts. A paused admin may not.
@@ -96,6 +97,7 @@ type liveUser struct {
 	username string
 	role     string
 	status   string
+	plan     string
 	version  int64
 }
 
@@ -141,7 +143,7 @@ func (s *Service) UserCount() int {
 func (s *Service) remember(u store.User) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.users[u.ID] = liveUser{username: u.Username, role: u.Role, status: u.Status, version: u.TokenVersion}
+	s.users[u.ID] = liveUser{username: u.Username, role: u.Role, status: u.Status, plan: u.Plan, version: u.TokenVersion}
 }
 
 func (s *Service) forget(id int64) {
@@ -202,7 +204,7 @@ func (s *Service) Authenticate(ctx context.Context, accessToken string) (Identit
 	if !ok || u.version != claims.Version {
 		return Identity{}, ErrRevoked
 	}
-	return Identity{ID: id, Username: u.username, Role: u.role, Status: u.status}, nil
+	return Identity{ID: id, Username: u.username, Role: u.role, Status: u.status, Plan: u.plan}, nil
 }
 
 // Refresh trades a refresh token for new tokens.
@@ -357,19 +359,26 @@ func (s *Service) Users(ctx context.Context) ([]store.User, error) {
 	return s.store.Users(ctx)
 }
 
-// CreateUser adds an account with a policy-checked password.
-func (s *Service) CreateUser(ctx context.Context, username, password, role string) (store.User, error) {
+// CreateUser adds an account with a policy-checked password. An empty plan
+// means free.
+func (s *Service) CreateUser(ctx context.Context, username, password, role, plan string) (store.User, error) {
 	if err := ValidateUsername(username); err != nil {
 		return store.User{}, err
 	}
 	if role != "admin" && role != "user" {
 		return store.User{}, errors.New("role must be admin or user")
 	}
+	if plan == "" {
+		plan = PlanFree
+	}
+	if !ValidPlan(plan) {
+		return store.User{}, errPlan
+	}
 	hash, err := HashPassword(password)
 	if err != nil {
 		return store.User{}, err
 	}
-	u, err := s.store.CreateUser(ctx, username, hash, role)
+	u, err := s.store.CreateUser(ctx, username, hash, role, plan)
 	if err != nil {
 		return store.User{}, err
 	}
@@ -392,6 +401,15 @@ func (s *Service) SetRole(ctx context.Context, id int64, role string) error {
 		return errors.New("role must be admin or user")
 	}
 	return s.update(ctx, id, func() error { return s.store.SetUserRole(ctx, id, role) })
+}
+
+// SetPlan changes an account's plan. Like a role change, it applies to the
+// user's very next request, without signing them out.
+func (s *Service) SetPlan(ctx context.Context, id int64, plan string) error {
+	if !ValidPlan(plan) {
+		return errPlan
+	}
+	return s.update(ctx, id, func() error { return s.store.SetUserPlan(ctx, id, plan) })
 }
 
 // ResetPassword sets a new password for someone (admin action) and signs them
@@ -435,7 +453,7 @@ func (s *Service) update(ctx context.Context, id int64, change func() error) err
 // ---------------------------------------------------------------- helpers
 
 func identityOf(u store.User) Identity {
-	return Identity{ID: u.ID, Username: u.Username, Role: u.Role, Status: u.Status}
+	return Identity{ID: u.ID, Username: u.Username, Role: u.Role, Status: u.Status, Plan: u.Plan}
 }
 
 // randomToken returns 32 random bytes as hex: 256 bits, impossible to guess.

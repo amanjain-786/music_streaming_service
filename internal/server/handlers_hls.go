@@ -135,6 +135,10 @@ func (s *Server) handleHLSKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid or expired link", http.StatusForbidden)
 		return
 	}
+	// The key is what starts a song: a free listener due an ad waits here.
+	if !s.allowSong(w, me, stream.SongID) {
+		return
+	}
 	// No ":" in the key, so the limiter uses the whole string as the client.
 	if allowed, wait := s.keyLimiter.Allow("user-" + strconv.FormatInt(me.ID, 10)); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))

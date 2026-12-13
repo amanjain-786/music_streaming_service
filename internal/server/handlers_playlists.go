@@ -21,6 +21,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"musicstream/internal/auth"
 	"musicstream/internal/store"
 )
 
@@ -36,8 +37,14 @@ type playlist struct {
 	Songs []playlistSong `json:"songs"`
 }
 
+// requirePlaylists lets only plans with playlists through (free accounts get
+// 403). Playlists made before a downgrade stay stored and come back on upgrade.
+func (s *Server) requirePlaylists(w http.ResponseWriter, r *http.Request) (auth.Identity, bool) {
+	return s.requireFeature(w, r, auth.FeaturePlaylists, "Playlists are a Pro feature")
+}
+
 func (s *Server) handleListPlaylists(w http.ResponseWriter, r *http.Request) {
-	me, ok := requireUser(w, r)
+	me, ok := s.requirePlaylists(w, r)
 	if !ok {
 		return
 	}
@@ -105,6 +112,9 @@ func readSongIDs(w http.ResponseWriter, r *http.Request, dst any, ids func() []i
 }
 
 func (s *Server) handleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requirePlaylists(w, r); !ok {
+		return
+	}
 	me, ok := requireActive(w, r)
 	if !ok {
 		return
@@ -139,6 +149,9 @@ func (s *Server) handleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requirePlaylists(w, r); !ok {
+		return
+	}
 	me, ok := requireActive(w, r)
 	if !ok {
 		return
@@ -160,6 +173,9 @@ func (s *Server) handleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAddToPlaylist(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requirePlaylists(w, r); !ok {
+		return
+	}
 	me, ok := requireActive(w, r)
 	if !ok {
 		return
@@ -187,6 +203,9 @@ func (s *Server) handleAddToPlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRemoveFromPlaylist(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requirePlaylists(w, r); !ok {
+		return
+	}
 	me, ok := requireActive(w, r)
 	if !ok {
 		return

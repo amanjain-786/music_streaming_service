@@ -5,7 +5,7 @@ package server
 //   GET    /admin                          the admin page
 //   GET    /api/admin/users                list accounts
 //   POST   /api/admin/users                {"username", "password", "role"}
-//   PATCH  /api/admin/users/{id}           {"status": "paused"|"active"} and/or {"role": ...}
+//   PATCH  /api/admin/users/{id}           {"status": "paused"|"active"}, {"role": ...} and/or {"plan": "free"|"pro"|"ultra"}
 //   PUT    /api/admin/users/{id}/password  {"password"}  (signs them out everywhere)
 //   DELETE /api/admin/users/{id}           remove the account and its data
 //
@@ -26,11 +26,12 @@ type adminUser struct {
 	Username  string    `json:"username"`
 	Role      string    `json:"role"`
 	Status    string    `json:"status"`
+	Plan      string    `json:"plan"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
 func toAdminUser(u store.User) adminUser {
-	return adminUser{ID: u.ID, Username: u.Username, Role: u.Role, Status: u.Status, CreatedAt: u.CreatedAt}
+	return adminUser{ID: u.ID, Username: u.Username, Role: u.Role, Status: u.Status, Plan: u.Plan, CreatedAt: u.CreatedAt}
 }
 
 func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +67,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 		Role     string `json:"role"`
+		Plan     string `json:"plan"` // empty: free
 	}
 	if !readJSON(w, r, &body) {
 		return
@@ -73,7 +75,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if body.Role == "" {
 		body.Role = "user"
 	}
-	u, err := s.auth.CreateUser(r.Context(), body.Username, body.Password, body.Role)
+	u, err := s.auth.CreateUser(r.Context(), body.Username, body.Password, body.Role, body.Plan)
 	if errors.Is(err, store.ErrUsernameTaken) {
 		http.Error(w, "That username is already taken", http.StatusConflict)
 		return
@@ -100,15 +102,17 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Status *string `json:"status"`
 		Role   *string `json:"role"`
+		Plan   *string `json:"plan"`
 	}
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if target == admin.ID {
+	// Changing your own plan is fine (an admin gets everything anyway).
+	if target == admin.ID && (body.Status != nil || body.Role != nil) {
 		http.Error(w, "You can't pause or demote yourself", http.StatusBadRequest)
 		return
 	}
-	if body.Status == nil && body.Role == nil {
+	if body.Status == nil && body.Role == nil && body.Plan == nil {
 		http.Error(w, "Nothing to change", http.StatusBadRequest)
 		return
 	}
@@ -119,6 +123,11 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Role != nil {
 		if !s.adminWrite(w, s.auth.SetRole(r.Context(), target, *body.Role)) {
+			return
+		}
+	}
+	if body.Plan != nil {
+		if !s.adminWrite(w, s.auth.SetPlan(r.Context(), target, *body.Plan)) {
 			return
 		}
 	}

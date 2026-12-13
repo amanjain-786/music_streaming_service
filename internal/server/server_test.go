@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ func init() { auth.UseFastHashingForTests() }
 type testApp struct {
 	t      *testing.T
 	h      http.Handler
+	srv    *Server
 	auth   *auth.Service
 	store  *store.Store
 	hlsDir string
@@ -79,7 +81,7 @@ func newTestApp(t *testing.T) *testApp {
 		if name == "root" {
 			role = "admin"
 		}
-		u, err := svc.CreateUser(ctx, name, passwords[name], role)
+		u, err := svc.CreateUser(ctx, name, passwords[name], role, "pro") // pro: every feature, as before plans
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +92,7 @@ func newTestApp(t *testing.T) *testApp {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &testApp{t: t, h: srv.Handler(), auth: svc, store: st, hlsDir: hlsDir, root: root,
+	return &testApp{t: t, h: srv.Handler(), srv: srv, auth: svc, store: st, hlsDir: hlsDir, root: root,
 		songID: songs[0].ID, hash: songs[0].ContentHash, ids: ids}
 }
 
@@ -1155,5 +1157,98 @@ func TestNotFoundPageHasNoInlineCode(t *testing.T) {
 		if !strings.Contains(tag, "src=") {
 			t.Errorf("404 page has an inline <script%s>", tag)
 		}
+	}
+}
+
+// setPlan has root change a user's plan through the admin API.
+func (a *testApp) setPlan(root session, user, plan string) {
+	a.t.Helper()
+	rec := a.do(root, "PATCH", fmt.Sprintf("/api/admin/users/%d", a.ids[user]), map[string]any{"plan": plan})
+	if rec.Code != http.StatusOK && rec.Code != http.StatusNoContent {
+		a.t.Fatalf("set %s to %s: %d %s", user, plan, rec.Code, rec.Body.String())
+	}
+}
+
+func TestFreeUserCannotUsePlaylists(t *testing.T) {
+	app := newTestApp(t)
+	root, alice := app.mustLogin("root"), app.mustLogin("alice")
+	created := app.do(alice, "POST", "/api/playlists", map[string]any{"name": "Mine"})
+	if created.Code != http.StatusCreated && created.Code != http.StatusOK {
+		t.Fatalf("pro alice creates a playlist: %d", created.Code)
+	}
+	var p struct{ ID int64 }
+	json.Unmarshal(created.Body.Bytes(), &p)
+
+	app.setPlan(root, "alice", "free")
+	// Her existing login sees the change at once.
+	for _, req := range []struct {
+		method, target string
+		body           any
+	}{
+		{"GET", "/api/playlists", nil},
+		{"POST", "/api/playlists", map[string]any{"name": "Another"}},
+		{"POST", fmt.Sprintf("/api/playlists/%d/songs", p.ID), map[string]any{"song_id": app.songID}},
+		{"DELETE", fmt.Sprintf("/api/playlists/%d", p.ID), nil},
+	} {
+		rec := app.do(alice, req.method, req.target, req.body)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Playlists are a Pro feature") {
+			t.Errorf("free alice %s %s: %d %s; want 403 Pro feature", req.method, req.target, rec.Code, rec.Body.String())
+		}
+	}
+
+	app.setPlan(root, "alice", "pro")
+	listed := app.do(alice, "GET", "/api/playlists", nil).Body.String()
+	if !strings.Contains(listed, `"Mine"`) {
+		t.Fatalf("after upgrading back, the playlist is gone: %s", listed)
+	}
+}
+
+func TestAdminOnFreePlanKeepsPlaylists(t *testing.T) {
+	app := newTestApp(t)
+	root := app.mustLogin("root")
+	app.setPlan(root, "root", "free")
+	if rec := app.do(root, "GET", "/api/playlists", nil); rec.Code != http.StatusOK {
+		t.Fatalf("admin on free: %d, want 200", rec.Code)
+	}
+}
+
+func TestMeReportsPlanAndFeatures(t *testing.T) {
+	app := newTestApp(t)
+	root, bob := app.mustLogin("root"), app.mustLogin("bob")
+	var me struct {
+		Plan     string   `json:"plan"`
+		Features []string `json:"features"`
+	}
+	json.Unmarshal(app.do(bob, "GET", "/api/me", nil).Body.Bytes(), &me)
+	if me.Plan != "pro" || !slices.Contains(me.Features, "playlists") || !slices.Contains(me.Features, "no_ads") {
+		t.Fatalf("pro bob /api/me: %+v", me)
+	}
+	app.setPlan(root, "bob", "free")
+	me.Features = nil
+	body := app.do(bob, "GET", "/api/me", nil).Body.String()
+	json.Unmarshal([]byte(body), &me)
+	if me.Plan != "free" || len(me.Features) != 0 || !strings.Contains(body, `"features":[]`) {
+		t.Fatalf("free bob /api/me: %s", body)
+	}
+}
+
+func TestAdminSetsPlan(t *testing.T) {
+	app := newTestApp(t)
+	root := app.mustLogin("root")
+	app.setPlan(root, "alice", "ultra")
+	if list := app.do(root, "GET", "/api/admin/users", nil).Body.String(); !strings.Contains(list, `"plan":"ultra"`) {
+		t.Fatalf("user list doesn't show the plan: %s", list)
+	}
+	rec := app.do(root, "PATCH", fmt.Sprintf("/api/admin/users/%d", app.ids["alice"]), map[string]any{"plan": "gold"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("plan gold: %d, want 400", rec.Code)
+	}
+	created := app.do(root, "POST", "/api/admin/users", map[string]any{"username": "carol", "password": "longenough1", "plan": "pro"})
+	if !strings.Contains(created.Body.String(), `"plan":"pro"`) {
+		t.Fatalf("create with plan: %d %s", created.Code, created.Body.String())
+	}
+	created = app.do(root, "POST", "/api/admin/users", map[string]any{"username": "dave", "password": "longenough1"})
+	if !strings.Contains(created.Body.String(), `"plan":"free"`) {
+		t.Fatalf("create without plan: %d %s", created.Code, created.Body.String())
 	}
 }

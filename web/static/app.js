@@ -148,6 +148,7 @@ const state = {
   expandedPlaylists: new Set(), // playlist ids that are open in the drawer
   pickerId: "", // song the "add to playlist" dialog is about
   pickerButton: null, // the ♪+ button that opened it (for the ✓ flash)
+  adPlaying: false, // true while an ad plays (free plan): songs wait
 };
 
 /*
@@ -386,6 +387,7 @@ function syncActive() {
       ? "paused"
       : "playing";
   }
+  if (state.adPlaying) paintAd(); // the bar shows the ad, not the paused song
 }
 
 // After a play is recorded: +1 on the row, and move the song to the front of
@@ -487,10 +489,14 @@ function setVideoWidth(value, save = true) {
     startPaused  load the song but don't start it (used for "resume")
 */
 function playTrack(id, title, options = {}) {
-  const { fromHistory = false, startAt = 0, startPaused = false } = options;
+  const { fromHistory = false, startAt = 0, startPaused = false, adChecked = false } = options;
   if (!id) return;
   if (isPaused) {
     nudgePausedBanner(); // a paused account can browse but not play
+    return;
+  }
+  if (state.adPlaying) {
+    showToast("The music continues after the ad.");
     return;
   }
   id = String(id);
@@ -502,6 +508,16 @@ function playTrack(id, title, options = {}) {
     if (media.paused) media.play().catch(() => {});
     else media.pause();
     syncActive();
+    return;
+  }
+
+  // Free plan: ask the server first whether an ad is due, and play it
+  // before this song. (The server refuses the song anyway until then.)
+  if (hasAds && !adChecked && !startPaused) {
+    adIsDue().then((due) => {
+      if (due) playAd(() => playTrack(id, title, { ...options, adChecked: true }));
+      else playTrack(id, title, { ...options, adChecked: true });
+    });
     return;
   }
 
@@ -536,7 +552,7 @@ function playTrack(id, title, options = {}) {
 // Play the loaded song again from the start, counting it as a new play.
 function replayCurrent() {
   const media = state.activeMedia;
-  if (!state.currentId || !media.src) return;
+  if (!state.currentId || !media.src || state.adPlaying) return;
   armPlayCount();
   media.currentTime = 0;
   media.play().catch(() => syncActive());
@@ -920,6 +936,10 @@ function playShuffled() {
 // Previous: with shuffle, the song shuffle played before this one;
 // otherwise the song above it in the list.
 function playPreviousTrack() {
+  if (state.adPlaying) {
+    showToast("The music continues after the ad.");
+    return;
+  }
   if (state.shuffle && state.shuffleHistory.length > 0) {
     const id = state.shuffleHistory.pop();
     startSong(id, titleFor(id));
@@ -1447,6 +1467,10 @@ function playFromQueue() {
 // "Next" = queued song if there is one, otherwise shuffle or the list.
 // Returns false when there is nothing more to play.
 function playNextTrack() {
+  if (state.adPlaying) {
+    showToast("The music continues after the ad.");
+    return true; // nothing changes: the queue keeps its songs
+  }
   if (playFromQueue()) return true;
   if (state.shuffle) return playShuffled();
   return playAdjacentTrack(1);
@@ -1755,6 +1779,7 @@ function findPlaylist(id) {
 // Draw the playlist list inside the menu drawer: "Most played" first, then
 // the user's own playlists.
 function renderPlaylists() {
+  if (!hasPlaylists) return; // locked on the free plan (lockPlaylists)
   dom.playlistList.textContent = "";
   dom.playlistList.appendChild(playlistItem(mostPlayedPlaylist()));
   if (state.playlists.length === 0) {
@@ -1933,6 +1958,7 @@ function initPlaylists() {
   // create from the drawer (an empty playlist is fine)
   dom.newPlaylistForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (!hasPlaylists) return explainLockedPlaylists();
     const name = dom.newPlaylistName.value.trim();
     if (!name) return;
     try {
@@ -1967,7 +1993,27 @@ function initPlaylists() {
     if (event.target === dom.playlistPicker) dom.playlistPicker.close(); // click on the dim area
   });
 
+  if (!hasPlaylists) {
+    lockPlaylists();
+    return;
+  }
   loadPlaylists();
+}
+
+/*
+  Free plan: playlists are locked. The buttons stay visible (so people see
+  what Pro adds) but dimmed with a lock, and clicking them explains instead
+  of calling the API, which would answer 403 anyway.
+*/
+function lockPlaylists() {
+  document.body.classList.add("no-playlists");
+  dom.playlistList.replaceChildren(emptyItem("pl-empty pl-locked", "🔒 Playlists are a Pro feature."));
+  dom.newPlaylistName.disabled = true;
+  dom.saveQueue.title = "Playlists are a Pro feature";
+}
+
+function explainLockedPlaylists() {
+  showToast("🔒 Playlists are a Pro feature.");
 }
 
 /* ---------------------------------------------------------------------
@@ -2016,6 +2062,10 @@ function showToast(text, { error = false, action = null, duration = 4000 } = {})
 // ---- Clicks anywhere on the page: "+" buttons and play-on-click ----
 document.body.addEventListener("click", (event) => {
   const playlistBtn = event.target.closest(".playlist-btn");
+  if (playlistBtn && !hasPlaylists) {
+    explainLockedPlaylists();
+    return;
+  }
   if (playlistBtn) {
     const source = playlistBtn.closest(".track");
     if (source?.dataset.songId) openPlaylistPicker(source.dataset.songId, playlistBtn);
@@ -2054,7 +2104,7 @@ document.addEventListener("keydown", (event) => {
 
 // ---- Player controls ----
 function togglePlayback() {
-  const media = state.activeMedia;
+  const media = state.adPlaying ? adAudio : state.activeMedia;
   if (!media.src) return;
   if (media.paused) media.play().then(syncActive).catch(() => {});
   else media.pause();
@@ -2120,6 +2170,10 @@ dom.scrub.addEventListener("change", () => {
   });
   media.addEventListener("loadedmetadata", paintTime);
   media.addEventListener("play", () => {
+    if (state.adPlaying) {
+      media.pause(); // a song can't start over an ad, whatever started it
+      return;
+    }
     syncActive();
     if (media === dom.audio) connectWaves();
   });
@@ -2162,7 +2216,7 @@ dom.clearQueue.addEventListener("click", () => {
   state.queue.length = 0;
   queueChanged();
 });
-dom.saveQueue.addEventListener("click", openSaveQueueForm);
+dom.saveQueue.addEventListener("click", () => (hasPlaylists ? openSaveQueueForm() : explainLockedPlaylists()));
 dom.cancelSaveQueue.addEventListener("click", closeSaveQueueForm);
 dom.saveQueueForm.addEventListener("submit", saveQueueAsPlaylist);
 
@@ -2212,7 +2266,7 @@ window.addEventListener("popstate", () => {
    --------------------------------------------------------------------- */
 function seekBy(seconds) {
   const media = state.activeMedia;
-  if (!media.src || !Number.isFinite(media.duration)) return;
+  if (state.adPlaying || !media.src || !Number.isFinite(media.duration)) return;
   media.currentTime = Math.min(Math.max(0, media.currentTime + seconds), Math.max(0, media.duration - 0.1));
   paintTime();
 }
@@ -2278,6 +2332,103 @@ dom.shortcutsDialog.addEventListener("click", (event) => {
 });
 
 /* ---------------------------------------------------------------------
+   7d. ADS (free plan)
+       Every few new songs the server holds the next one back until an ad
+       has played (handlers_ads.go). The page plays the ad in its own
+       <audio>, with no seeking or skipping, then reports it finished; the
+       server accepts that only once the ad's length has really passed.
+   --------------------------------------------------------------------- */
+const adAudio = new Audio();
+let adFinished = null; // what to do once the ad has played
+
+async function adIsDue() {
+  try {
+    const response = await authFetch("/api/ads/status");
+    return response.ok && (await response.json()).due;
+  } catch {
+    return false; // can't tell: try the song; the server decides
+  }
+}
+
+async function playAd(then) {
+  let ad;
+  try {
+    ad = await api("POST", "/api/ads/next");
+  } catch {
+    then(); // no ad due after all (another tab played it): carry on
+    return;
+  }
+  dom.audio.pause();
+  dom.video.pause();
+  state.adPlaying = true;
+  adFinished = then;
+  document.body.classList.add("ad-playing");
+  dom.player.classList.add("is-open");
+  adAudio.volume = dom.audio.volume;
+  adAudio.muted = dom.audio.muted;
+  adAudio.src = ad.url;
+  adAudio.dataset.title = ad.title;
+  adAudio.dataset.duration = ad.duration;
+  paintAd();
+  adAudio.play().catch(() => syncAdButton());
+}
+
+// The title shows "Ad · 0:12", counting down.
+function paintAd() {
+  if (!state.adPlaying) return; // late events after the ad was cleared
+  const total = Number(adAudio.dataset.duration) || adAudio.duration || 0;
+  const left = Math.max(0, total - adAudio.currentTime);
+  const text = "Ad · " + formatTime(left);
+  dom.playerTitle.textContent = text;
+  if (isNowPlayingOpen()) dom.npTitle.textContent = text;
+  syncAdButton();
+}
+
+function syncAdButton() {
+  if (!state.adPlaying) return;
+  const label = adAudio.paused ? "▶" : "⏸";
+  dom.playPause.textContent = label;
+  dom.npPlayPause.textContent = label;
+}
+
+async function finishAd() {
+  // Report it heard. "Too soon" can happen if the tab was asleep or the
+  // file is a little shorter than its listed length: wait and try again.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await authFetch("/api/ads/done", { method: "POST" });
+    if (response.ok || response.status !== 409) break;
+    const body = await response.json().catch(() => ({}));
+    if (body.error !== "the ad hasn't finished yet") break;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+  endAd();
+}
+
+function endAd() {
+  state.adPlaying = false;
+  document.body.classList.remove("ad-playing");
+  adAudio.removeAttribute("src");
+  adAudio.load();
+  dom.playerTitle.textContent = state.currentId ? titleFor(state.currentId) : "";
+  renderNowPlaying();
+  syncActive();
+  const then = adFinished;
+  adFinished = null;
+  if (then) then();
+}
+
+adAudio.addEventListener("timeupdate", paintAd);
+adAudio.addEventListener("play", syncAdButton);
+adAudio.addEventListener("pause", syncAdButton);
+adAudio.addEventListener("ended", finishAd);
+adAudio.addEventListener("error", () => {
+  if (!state.adPlaying || !adAudio.getAttribute("src")) return;
+  showToast("Couldn't play the ad. Try again in a moment.", { error: true });
+  adFinished = null; // don't start the song: the server would refuse it
+  endAd();
+});
+
+/* ---------------------------------------------------------------------
    8b. SESSION
        Login gives the browser two HttpOnly cookies this script can't read:
        a 15-minute access token sent with every request, and a 30-day
@@ -2287,6 +2438,11 @@ dom.shortcutsDialog.addEventListener("click", (event) => {
    --------------------------------------------------------------------- */
 const accountStatus = document.body.dataset.accountStatus; // "active" | "paused"
 const isPaused = accountStatus === "paused";
+// What the plan includes (free, pro, ultra; admins get everything). The
+// server checks every request itself; these only decide what the page shows.
+const features = new Set((document.body.dataset.features || "").split(" ").filter(Boolean));
+const hasPlaylists = features.has("playlists");
+const hasAds = !features.has("no_ads");
 const REFRESH_EVERY_MS = 10 * 60 * 1000; // well inside the 15-minute token life
 let lastRefresh = 0;
 let refreshing = null; // the refresh request in flight, shared by all callers
@@ -2360,6 +2516,19 @@ async function handleMediaError(media) {
   const response = await authFetch("/api/me");
   if (!response.ok || id !== state.currentId) {
     syncActive(); // signed out or paused: authFetch is already dealing with it
+    return;
+  }
+  // Refused because an ad is due (e.g. a song restored paused at page load
+  // and then played): play the ad, then load the song again.
+  if (hasAds && !state.adPlaying && (await adIsDue())) {
+    if (id !== state.currentId) return;
+    playAd(() => {
+      if (id !== state.currentId) return;
+      delete media.dataset.retried;
+      destroyHls();
+      loadSource(media, id, resumeAt, false);
+      media.play().catch(() => syncActive());
+    });
     return;
   }
   if (media.dataset.retried === id) {

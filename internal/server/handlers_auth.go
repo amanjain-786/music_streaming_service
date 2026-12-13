@@ -139,14 +139,19 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 type me struct {
-	Username      string `json:"username"`
-	Role          string `json:"role"`
-	Status        string `json:"status"`
-	AccessExpires int64  `json:"access_expires,omitempty"` // unix seconds
+	Username      string   `json:"username"`
+	Role          string   `json:"role"`
+	Status        string   `json:"status"`
+	Plan          string   `json:"plan"`
+	Features      []string `json:"features"`                 // what the plan includes: the page shows or locks buttons by it
+	AccessExpires int64    `json:"access_expires,omitempty"` // unix seconds
 }
 
 func meResponse(id auth.Identity, accessExpires time.Time) me {
-	m := me{Username: id.Username, Role: id.Role, Status: id.Status}
+	m := me{Username: id.Username, Role: id.Role, Status: id.Status, Plan: id.Plan, Features: id.Features()}
+	if m.Features == nil {
+		m.Features = []string{} // [] rather than null in the JSON
+	}
 	if !accessExpires.IsZero() {
 		m.AccessExpires = accessExpires.Unix()
 	}

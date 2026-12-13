@@ -1495,3 +1495,34 @@ body.np-open {
     animation: none;
   }
 }
+
+/* ---- Free plan: locked playlists ---- */
+.no-playlists .playlist-btn,
+.no-playlists #saveQueue,
+.no-playlists #newPlaylistForm {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.pl-locked {
+  font-style: normal;
+}
+
+/* ---- Free plan: while an ad plays, no seeking or skipping ---- */
+.ad-playing #scrub,
+.ad-playing #npScrub,
+.ad-playing #previousTrack,
+.ad-playing #nextTrack,
+.ad-playing #npPrevious,
+.ad-playing #npNext,
+.ad-playing #npUpNext {
+  opacity: 0.4;
+  pointer-events: none;
+}
+.ad-playing .player-title,
+.ad-playing #npTitle {
+  color: var(--accent, #7dd3fc);
+}
+.ad-playing #npCover,
+.ad-playing .np-cover {
+  visibility: hidden;
+}

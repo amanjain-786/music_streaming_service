@@ -65,6 +65,9 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid or expired link", http.StatusForbidden)
 		return
 	}
+	if !s.allowSong(w, me, songID) { // a free listener due an ad waits here
+		return
+	}
 	filePath, ok := s.directFile(w, r, songID)
 	if !ok {
 		return

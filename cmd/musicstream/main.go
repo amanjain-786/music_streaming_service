@@ -4,7 +4,8 @@
 //	musicstream scan                           update the media catalog from disk
 //	musicstream transcode [--jobs N] [--redo]  make encrypted HLS chunks of new songs (needs ffmpeg)
 //	musicstream reset-play-data --yes          clear play counts and resume positions
-//	musicstream add-user [--admin] <name>      create an account (asks for a password)
+//	musicstream add-user [--admin] [--plan free|pro|ultra] <name>
+//	                                           create an account (asks for a password; plan defaults to free)
 //	musicstream reset-password <name>          set a new password (asks for it)
 //	musicstream import-users [--admin <name>]  one-time copy of users.txt into the database
 //
@@ -23,12 +24,15 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 
+	"musicstream/internal/ads"
 	"musicstream/internal/auth"
 	"musicstream/internal/catalog"
 	"musicstream/internal/config"
+	"musicstream/internal/hls"
 	"musicstream/internal/server"
 	"musicstream/internal/store"
 )
@@ -60,6 +64,7 @@ func run(ctx context.Context, args []string) error {
 	configPath := flags.String("config", "config.json", "path to the shared JSON config")
 	confirmReset := flags.Bool("yes", false, "confirm destructive play-data reset")
 	makeAdmin := flags.Bool("admin", false, "add-user: make the account an admin")
+	plan := flags.String("plan", "free", "add-user: the account's plan: free, pro or ultra")
 	importAdmin := flags.String("admin-user", "", "import-users: which imported user becomes admin")
 	importFile := flags.String("file", "", "import-users: credentials file (default: credentials_file from the config)")
 	jobs := flags.Int("jobs", defaultJobs(), "transcode: songs to transcode at the same time")
@@ -117,7 +122,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	switch command {
 	case "add-user":
-		return addUser(ctx, authService, flags.Arg(0), *makeAdmin)
+		return addUser(ctx, authService, flags.Arg(0), *makeAdmin, *plan)
 	case "reset-password":
 		return resetPassword(ctx, st, authService, flags.Arg(0))
 	case "import-users":
@@ -127,12 +132,32 @@ func run(ctx context.Context, args []string) error {
 		}
 		return importUsers(ctx, st, file, *importAdmin)
 	default:
-		srv, err := server.New(st, authService, server.Config{HLSDir: cfg.HLSDir, FFmpeg: cfg.FFmpegPath}, logger)
+		adList := loadAds(ctx, cfg, logger)
+		srv, err := server.New(st, authService, server.Config{HLSDir: cfg.HLSDir, FFmpeg: cfg.FFmpegPath, Ads: adList}, logger)
 		if err != nil {
 			return err
 		}
 		return srv.ListenAndServe(ctx, cfg.ListenAddress)
 	}
+}
+
+// loadAds reads the ads folder for free accounts. Problems only turn ads
+// off (or skip one file): they never stop the server.
+func loadAds(ctx context.Context, cfg config.Config, logger *slog.Logger) []ads.Ad {
+	probe := &hls.Transcoder{FFprobe: cfg.FFprobePath}
+	list, err := ads.Load(ctx, cfg.AdsDir, func(ctx context.Context, path string) (time.Duration, error) {
+		info, err := probe.Probe(ctx, path)
+		return time.Duration(info.Duration * float64(time.Second)), err
+	})
+	if err != nil {
+		logger.Warn("some ads could not be read", "dir", cfg.AdsDir, "err", err)
+	}
+	if len(list) == 0 {
+		logger.Info("no ads found: free accounts listen without ads", "dir", cfg.AdsDir)
+	} else {
+		logger.Info("ads loaded for free accounts", "count", len(list), "dir", cfg.AdsDir)
+	}
+	return list
 }
 
 func scan(ctx context.Context, st *store.Store, cfg config.Config) error {
@@ -159,9 +184,12 @@ func scan(ctx context.Context, st *store.Store, cfg config.Config) error {
 	return nil
 }
 
-func addUser(ctx context.Context, svc *auth.Service, username string, admin bool) error {
+func addUser(ctx context.Context, svc *auth.Service, username string, admin bool, plan string) error {
 	if err := auth.ValidateUsername(username); err != nil {
 		return err
+	}
+	if !auth.ValidPlan(plan) {
+		return fmt.Errorf("--plan must be free, pro or ultra, not %q", plan)
 	}
 	password, err := askNewPassword()
 	if err != nil {
@@ -171,10 +199,10 @@ func addUser(ctx context.Context, svc *auth.Service, username string, admin bool
 	if admin {
 		role = "admin"
 	}
-	if _, err := svc.CreateUser(ctx, username, password, role); err != nil {
+	if _, err := svc.CreateUser(ctx, username, password, role, plan); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "Created %s %q.\n", role, username)
+	fmt.Fprintf(stdout, "Created %s %q on the %s plan.\n", role, username, plan)
 	return nil
 }
 
@@ -222,7 +250,8 @@ func importUsers(ctx context.Context, st *store.Store, file, adminName string) e
 			fmt.Fprintf(stdout, "skipped %q: %v\n", c.Username, err)
 			continue
 		}
-		if _, err := st.CreateUser(ctx, c.Username, hash, role); errors.Is(err, store.ErrUsernameTaken) {
+		// The people in the old users.txt used the app before plans: pro.
+		if _, err := st.CreateUser(ctx, c.Username, hash, role, auth.PlanPro); errors.Is(err, store.ErrUsernameTaken) {
 			fmt.Fprintf(stdout, "skipped %q: already exists\n", c.Username)
 			continue
 		} else if err != nil {

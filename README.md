@@ -43,8 +43,11 @@ Create the first admin before starting the server. You're asked for the password
 
 ```powershell
 go run ./cmd/musicstream add-user --admin aman
-go run ./cmd/musicstream add-user guest            # a regular user
+go run ./cmd/musicstream add-user guest            # a regular user, on the free plan
+go run ./cmd/musicstream add-user --plan pro sam   # a regular user on pro
 ```
+
+**Plans.** Every account is on a plan: `free` (no playlists, an ad every 3 songs), `pro` (everything) or `ultra` (pro, plus future extras). Admins get everything whatever their plan. Change plans on the admin page. Accounts that existed before plans became pro. Ads are audio files in `ads_dir` (default `ads` next to `config.json`); with no files, free accounts just listen.
 
 Coming from the old plain-text `users.txt`? Import it once, choosing who becomes admin, then delete the file. Passwords are stored as bcrypt hashes; running it again skips existing users.
 

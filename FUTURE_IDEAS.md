@@ -24,6 +24,13 @@ These are things we may build some day. None of them is planned yet. Each one sa
 - **HE-AAC or Opus** for better quality at very low bitrates. Opus needs fMP4 chunks instead of MPEG-TS.
 - **Video HLS** with quality levels, so data saver applies to videos too. Transcoding video is CPU-heavy.
 
+## Plans
+Done: free, pro and ultra plans with a feature table, locked playlists and server-enforced ads on free (see `learnings/11-account-plans.md`). Left:
+- **Payments and self-upgrade:** an "Upgrade" page, a checkout (Stripe test mode), and a webhook that sets the plan when a payment succeeds. Webhooks must be verified and idempotent (the same event can arrive twice).
+- **Ultra-only features**, one line each in `auth/features.go`: lossless quality (a FLAC or 320k HLS level only ultra may pick), offline downloads in a service worker, or more devices at once.
+- **Ads spliced into HLS on the server** (SSAI): the strongest enforcement, but the ads need transcoding per quality level and seeking needs care.
+- **Ad stats:** how many ads were heard per day and per ad (one row per finished ad).
+
 ## Security
 Done: backoff per username, listening on 127.0.0.1, security headers (see `learnings/10-login-hardening.md`). Left:
 - **Two-factor login (TOTP)** with an authenticator app, plus backup codes. Stops leaked passwords, and lets the login waits be gentler.

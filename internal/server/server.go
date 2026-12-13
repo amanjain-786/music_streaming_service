@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"musicstream/internal/ads"
 	"musicstream/internal/auth"
 	"musicstream/internal/cover"
 	"musicstream/internal/store"
@@ -32,8 +33,9 @@ const (
 
 // Config is what the server needs from the config file.
 type Config struct {
-	HLSDir string // where the transcode command wrote encrypted chunks
-	FFmpeg string // ffmpeg program, used to pull cover art out of song files
+	HLSDir string   // where the transcode command wrote encrypted chunks
+	FFmpeg string   // ffmpeg program, used to pull cover art out of song files
+	Ads    []ads.Ad // ads for free accounts; none means ads are off
 }
 
 // Server holds everything the handlers share.
@@ -46,6 +48,8 @@ type Server struct {
 	media         *auth.MediaSigner // signs the expiring ?t= tokens on media URLs
 	hlsDir        string
 	covers        *cover.Extractor // cover art, cached in hls_dir/covers
+	ads           []ads.Ad         // ad files (handlers_ads.go)
+	adGate        *ads.Gate        // counts free listeners' songs between ads
 	templates     *template.Template
 	assets        assets // static files, hashed and pre-compressed
 	log           *slog.Logger
@@ -82,6 +86,8 @@ func New(st *store.Store, authService *auth.Service, cfg Config, logger *slog.Lo
 		media:         auth.NewMediaSigner(mediaSecret),
 		hlsDir:        cfg.HLSDir,
 		covers:        cover.New(cfg.FFmpeg, filepath.Join(cfg.HLSDir, "covers"), coverJobs),
+		ads:           cfg.Ads,
+		adGate:        ads.NewGate(ads.SongsPerAd),
 		templates:     templates,
 		assets:        files,
 		log:           logger,

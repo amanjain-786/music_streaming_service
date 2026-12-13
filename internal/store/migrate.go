@@ -31,6 +31,7 @@ var migrations = []migration{
 	migrateUsersAndTokens, // 3 -> 4
 	migrateSongStreams,    // 4 -> 5
 	migrateUserQueue,      // 5 -> 6
+	migrateUserPlans,      // 6 -> 7
 }
 
 // latestVersion is the schema version this build expects.
@@ -199,6 +200,18 @@ func migrateUserQueue(ctx context.Context, tx *sql.Tx) error {
 			song_id  INTEGER NOT NULL REFERENCES songs(id),
 			PRIMARY KEY (user_id, position)
 		);
+	`)
+	return err
+}
+
+// migrateUserPlans gives every account a plan (free, pro or ultra), which
+// decides the features it gets (see auth/features.go). New accounts start
+// free; accounts that already existed become pro, so nobody loses anything.
+func migrateUserPlans(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+		ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free' CHECK (plan IN ('free', 'pro', 'ultra'));
+		-- Everyone who had an account before plans keeps everything they had.
+		UPDATE users SET plan = 'pro';
 	`)
 	return err
 }
