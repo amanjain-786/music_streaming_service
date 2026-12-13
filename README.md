@@ -18,7 +18,7 @@ Copy `config.example.json` to `config.json`, then replace the placeholder media 
   "media_roots": ["C:/Path/To/Music", "C:/Path/To/Videos"],
   "database_path": "plays.db",
   "credentials_file": "users.txt",
-  "listen_address": ":8080",
+  "listen_address": "127.0.0.1:8080",
   "hls_dir": "hls",
   "ffmpeg_path": "ffmpeg",
   "ffprobe_path": "ffprobe"
@@ -28,6 +28,8 @@ Copy `config.example.json` to `config.json`, then replace the placeholder media 
 `config.json` is ignored by Git, while `config.example.json` contains only placeholders and is safe to commit. Paths may be absolute or relative to `config.json`. The config is shared by the server and catalog scanner. Keep the database private: it holds accounts (bcrypt password hashes) and the key that signs login tokens.
 
 `credentials_file` is only read by the one-time `import-users` command (see below). Accounts live in the database.
+
+`listen_address` defaults to `127.0.0.1:8080`: only this computer can connect. To reach it from a phone, use a tunnel such as `cloudflared tunnel --url http://localhost:8080` (HTTPS, and nothing opened on your network). Set it to `:8080` only if you really want every device on your Wi-Fi to reach it over plain HTTP.
 
 `hls_dir` is where `transcode` writes encrypted song chunks (default: `hls` next to `config.json`, ignored by Git). `ffmpeg_path` and `ffprobe_path` can be bare names found on `PATH` or full paths.
 

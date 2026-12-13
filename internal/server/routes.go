@@ -62,7 +62,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/playlists/{id}/songs", s.handleAddToPlaylist)
 	mux.HandleFunc("DELETE /api/playlists/{id}/songs/{songId}", s.handleRemoveFromPlaylist)
 
-	return compressResponses(auth.Middleware(s.auth, isPublicPath, s.notFoundPage(mux)))
+	return securityHeaders(compressResponses(auth.Middleware(s.auth, isPublicPath, s.notFoundPage(mux))))
 }
 
 // isPublicPath lists what can be fetched without an access token.

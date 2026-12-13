@@ -374,8 +374,10 @@ func TestNotFoundPage(t *testing.T) {
 func TestLoginIsRateLimited(t *testing.T) {
 	app := newTestApp(t)
 	var last *httptest.ResponseRecorder
+	// A different username each time, so the per-username backoff never
+	// kicks in and this tests only the per-address limit.
 	for i := 0; i <= loginRateLimit; i++ {
-		last, _ = app.login("alice", "wrongpass")
+		last, _ = app.login(fmt.Sprintf("guess%d", i), "wrongpass")
 	}
 	if last.Code != http.StatusTooManyRequests || last.Header().Get("Retry-After") == "" {
 		t.Fatalf("attempt %d: %d; want 429 with Retry-After", loginRateLimit+1, last.Code)
@@ -1072,5 +1074,86 @@ func TestCoverRoute(t *testing.T) {
 	}
 	if rec := app.do(s, "GET", fmt.Sprintf("/api/songs/%d/cover", otherID), nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("no picture: %d, want 404", rec.Code)
+	}
+}
+
+func TestLoginBackoffPerUsername(t *testing.T) {
+	app := newTestApp(t)
+	for i := 1; i <= 5; i++ {
+		if rec, _ := app.login("alice", "wrongpass"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("wrong password %d: %d, want 401", i, rec.Code)
+		}
+	}
+	rec, _ := app.login("alice", "wrongpass")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "10" {
+		t.Fatalf("6th wrong password: %d Retry-After %q, want 429 and 10", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	// The right password doesn't help while the account waits, and isn't even checked.
+	rec, s := app.login("alice", passwords["alice"])
+	if rec.Code != http.StatusTooManyRequests || s.get(auth.AccessCookie) != nil {
+		t.Fatalf("correct password while waiting: %d, cookie %v; want 429 and no login", rec.Code, s.get(auth.AccessCookie))
+	}
+	if !strings.Contains(rec.Body.String(), "Too many failed sign-ins for this account") {
+		t.Errorf("429 page doesn't explain the wait")
+	}
+	// Other accounts are not affected.
+	app.mustLogin("bob")
+}
+
+func TestLoginBackoffUnknownUserLooksTheSame(t *testing.T) {
+	app := newTestApp(t)
+	for i := 1; i <= 5; i++ {
+		if rec, _ := app.login("nosuchuser", "wrongpass"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: %d, want 401", i, rec.Code)
+		}
+	}
+	if rec, _ := app.login("NoSuchUser", "wrongpass"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("6th attempt: %d, want 429 like a real account", rec.Code)
+	}
+}
+
+const wantCSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+	"media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; " +
+	"base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+func TestSecurityHeaders(t *testing.T) {
+	app := newTestApp(t)
+	for _, target := range []string{"/login", "/static/app.js", "/no/such/page", "/api/me"} {
+		rec := app.do(nil, "GET", target, nil)
+		h := rec.Header()
+		checks := map[string]string{
+			"Content-Security-Policy":    wantCSP,
+			"X-Content-Type-Options":     "nosniff",
+			"X-Frame-Options":            "DENY",
+			"Referrer-Policy":            "same-origin",
+			"Cross-Origin-Opener-Policy": "same-origin",
+		}
+		for name, want := range checks {
+			if got := h.Get(name); got != want {
+				t.Errorf("%s: %s = %q, want %q", target, name, got, want)
+			}
+		}
+		if !strings.Contains(h.Get("Permissions-Policy"), "camera=()") {
+			t.Errorf("%s: Permissions-Policy = %q", target, h.Get("Permissions-Policy"))
+		}
+	}
+}
+
+func TestNotFoundPageHasNoInlineCode(t *testing.T) {
+	app := newTestApp(t)
+	s := app.mustLogin("alice")
+	body := app.do(s, "GET", "/no/such/page", nil).Body.String()
+	if !strings.Contains(body, "404") {
+		t.Fatalf("not the 404 page")
+	}
+	if strings.Contains(body, "<style") {
+		t.Errorf("404 page has an inline <style> (blocked by the CSP)")
+	}
+	// Every <script> tag must load a file; inline code is blocked by the CSP.
+	for _, part := range strings.Split(body, "<script")[1:] {
+		tag, _, _ := strings.Cut(part, ">")
+		if !strings.Contains(tag, "src=") {
+			t.Errorf("404 page has an inline <script%s>", tag)
+		}
 	}
 }

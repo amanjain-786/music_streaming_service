@@ -87,8 +87,11 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("resolve ffprobe_path: %w", err)
 	}
 
+	// Only this computer by default. ":8080" would also accept other devices
+	// on the same network, over plain HTTP; a Cloudflare tunnel connects
+	// locally, so it works either way.
 	if cfg.ListenAddress == "" {
-		cfg.ListenAddress = ":8080"
+		cfg.ListenAddress = "127.0.0.1:8080"
 	}
 	return cfg, nil
 }

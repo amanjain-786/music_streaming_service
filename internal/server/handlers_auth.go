@@ -30,9 +30,7 @@ func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if allowed, retryAfter := s.loginLimiter.Allow(r.RemoteAddr); !allowed {
-		// Retry-After tells the client how many whole seconds to wait (rounded up).
-		seconds := max(1, int((retryAfter+time.Second-1)/time.Second))
-		w.Header().Set("Retry-After", fmt.Sprint(seconds))
+		setRetryAfter(w, retryAfter)
 		http.Error(w, "Too many login attempts", http.StatusTooManyRequests)
 		return
 	}
@@ -46,17 +44,59 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	next = auth.SafeNextPath(r.Form.Get("next"))
 	username := strings.TrimSpace(r.Form.Get("username"))
 
+	// An account that is waiting after too many wrong passwords is refused
+	// before the password is even checked: a right guess now reveals nothing.
+	// Begin also counts this attempt as pending until it ends below, so
+	// guesses sent at the same moment can't all slip through together.
+	if wait := s.loginThrottle.Begin(username); wait > 0 {
+		s.renderLoginWait(w, next, wait)
+		return
+	}
+	// Whatever happens below (even a panic), the attempt must end, or the
+	// account would stay "pending" forever. Failed and Succeeded end it.
+	ended := false
+	defer func() {
+		if !ended {
+			s.loginThrottle.Cancel(username)
+		}
+	}()
 	_, tokens, err := s.auth.Login(r.Context(), username, r.Form.Get("password"))
 	if errors.Is(err, auth.ErrBadCredentials) {
+		ended = true
+		if wait := s.loginThrottle.Failed(username); wait > 0 {
+			s.renderLoginWait(w, next, wait)
+			return
+		}
 		s.render(w, http.StatusUnauthorized, "login.html", loginPage{"Invalid username or password.", next})
 		return
 	}
 	if err != nil {
-		s.serverError(w, "Could not log in", err)
+		s.serverError(w, "Could not log in", err) // not a wrong password: the deferred Cancel gives the place back
 		return
 	}
+	ended = true
+	s.loginThrottle.Succeeded(username)
 	auth.SetAuthCookies(w, r, tokens)
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// renderLoginWait answers 429 with the login page and how long to wait.
+func (s *Server) renderLoginWait(w http.ResponseWriter, next string, wait time.Duration) {
+	seconds := setRetryAfter(w, wait)
+	when := fmt.Sprintf("%d seconds", seconds)
+	if seconds >= 120 {
+		when = fmt.Sprintf("%d minutes", (seconds+59)/60)
+	}
+	s.render(w, http.StatusTooManyRequests, "login.html",
+		loginPage{"Too many failed sign-ins for this account. Try again in " + when + ".", next})
+}
+
+// setRetryAfter tells the client how many whole seconds to wait (rounded up)
+// and returns that number.
+func setRetryAfter(w http.ResponseWriter, wait time.Duration) int {
+	seconds := max(1, int((wait+time.Second-1)/time.Second))
+	w.Header().Set("Retry-After", fmt.Sprint(seconds))
+	return seconds
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {

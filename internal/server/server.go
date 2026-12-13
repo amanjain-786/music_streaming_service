@@ -38,16 +38,17 @@ type Config struct {
 
 // Server holds everything the handlers share.
 type Server struct {
-	store        *store.Store
-	auth         *auth.Service
-	loginLimiter *auth.RateLimiter
-	keyLimiter   *auth.RateLimiter
-	media        *auth.MediaSigner // signs the expiring ?t= tokens on media URLs
-	hlsDir       string
-	covers       *cover.Extractor // cover art, cached in hls_dir/covers
-	templates    *template.Template
-	assets       assets // static files, hashed and pre-compressed
-	log          *slog.Logger
+	store         *store.Store
+	auth          *auth.Service
+	loginLimiter  *auth.RateLimiter
+	loginThrottle *auth.LoginThrottle // slows guessing on one username
+	keyLimiter    *auth.RateLimiter
+	media         *auth.MediaSigner // signs the expiring ?t= tokens on media URLs
+	hlsDir        string
+	covers        *cover.Extractor // cover art, cached in hls_dir/covers
+	templates     *template.Template
+	assets        assets // static files, hashed and pre-compressed
+	log           *slog.Logger
 }
 
 // New builds a Server. Templates are parsed once here rather than on every request.
@@ -73,16 +74,17 @@ func New(st *store.Store, authService *auth.Service, cfg Config, logger *slog.Lo
 		return nil, fmt.Errorf("load media token secret: %w", err)
 	}
 	return &Server{
-		store:        st,
-		auth:         authService,
-		loginLimiter: auth.NewRateLimiter(loginRateLimit, loginRateWindow),
-		keyLimiter:   auth.NewRateLimiter(keyRateLimit, keyRateWindow),
-		media:        auth.NewMediaSigner(mediaSecret),
-		hlsDir:       cfg.HLSDir,
-		covers:       cover.New(cfg.FFmpeg, filepath.Join(cfg.HLSDir, "covers"), coverJobs),
-		templates:    templates,
-		assets:       files,
-		log:          logger,
+		store:         st,
+		auth:          authService,
+		loginLimiter:  auth.NewRateLimiter(loginRateLimit, loginRateWindow),
+		loginThrottle: auth.NewLoginThrottle(),
+		keyLimiter:    auth.NewRateLimiter(keyRateLimit, keyRateWindow),
+		media:         auth.NewMediaSigner(mediaSecret),
+		hlsDir:        cfg.HLSDir,
+		covers:        cover.New(cfg.FFmpeg, filepath.Join(cfg.HLSDir, "covers"), coverJobs),
+		templates:     templates,
+		assets:        files,
+		log:           logger,
 	}, nil
 }
 

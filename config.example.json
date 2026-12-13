@@ -2,7 +2,7 @@
   "media_roots": ["C:/Path/To/Music", "C:/Path/To/Videos"],
   "database_path": "plays.db",
   "credentials_file": "users.txt",
-  "listen_address": ":8080",
+  "listen_address": "127.0.0.1:8080",
   "hls_dir": "hls",
   "ffmpeg_path": "ffmpeg",
   "ffprobe_path": "ffprobe"

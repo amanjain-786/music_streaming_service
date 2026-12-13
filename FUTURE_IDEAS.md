@@ -24,6 +24,14 @@ These are things we may build some day. None of them is planned yet. Each one sa
 - **HE-AAC or Opus** for better quality at very low bitrates. Opus needs fMP4 chunks instead of MPEG-TS.
 - **Video HLS** with quality levels, so data saver applies to videos too. Transcoding video is CPU-heavy.
 
+## Security
+Done: backoff per username, listening on 127.0.0.1, security headers (see `learnings/10-login-hardening.md`). Left:
+- **Two-factor login (TOTP)** with an authenticator app, plus backup codes. Stops leaked passwords, and lets the login waits be gentler.
+- **Active sessions list:** each device (browser, rough location, last used) with a "sign out" button. Most account takeovers today steal session cookies, not passwords.
+- **The visitor's real address behind the tunnel** (`CF-Connecting-IP`, trusted only from 127.0.0.1), so the per-address limit works per visitor again instead of one bucket for everyone.
+- **Cloudflare Access** (email one-time code at Cloudflare) in front of the app. Needs a named tunnel and a domain.
+- **Security event log** on the admin page (logins, failures, waits, password changes, admin actions), and `govulncheck` for known holes in dependencies.
+
 ## Fun
 - **Play stats:** listening time per week and top songs per month. The data is already in `user_song_plays` (counts only); per-play rows with timestamps would be needed for history.
 

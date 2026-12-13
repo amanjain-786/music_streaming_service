@@ -85,5 +85,9 @@ func ValidateUsername(username string) error {
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("not-a-real-password"), bcryptCost)
 
 // UseFastHashingForTests lowers the bcrypt cost so test suites that create
-// many users stay fast. Call it only from tests.
-func UseFastHashingForTests() { bcryptCost = bcrypt.MinCost }
+// many users stay fast. The dummy hash is remade too, so logins for unknown
+// usernames are as fast as real ones, as in production. Call it only from tests.
+func UseFastHashingForTests() {
+	bcryptCost = bcrypt.MinCost
+	dummyHash, _ = bcrypt.GenerateFromPassword([]byte("not-a-real-password"), bcryptCost)
+}
